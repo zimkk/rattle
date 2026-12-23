@@ -378,6 +378,28 @@ impl FrontEnd for Surface {
         let opts = self.options.clone();
         Box::new(analyze_in(path.as_ref(), text, opts, resolver, how))
     }
+    /// The modules of each library of the project from which that of `declared` can be reached. (A host that finds modules in its own way has no project
+    /// file, so none are listed.)
+    fn files_naming(&self, path: &str, declared: Option<&str>) -> Result<Vec<String>, String> {
+        if self.resolver.is_some() {
+            return Ok(Vec::new());
+        }
+        let Some(project) = crate::project::Project::locate(path.as_ref())? else {
+            return Ok(Vec::new());
+        };
+        let holding = declared.and_then(|it| project.library_holding(it.as_ref()));
+        let mut files = Vec::new();
+        for (at, library) in project.libraries.iter().enumerate() {
+            let reaches = holding.is_none_or(|it| project.reachable(at).contains(&it));
+            let Some(src) = library.src().filter(|_| reaches) else {
+                continue;
+            };
+            let listed = session::module_files(src)
+                .map_err(|e| format!("cannot list the modules of `{}`: {e}", library.name))?;
+            files.extend(listed.iter().map(|it| it.display().to_string()));
+        }
+        Ok(files)
+    }
     fn format(&self, path: &str, text: &str) -> Result<Option<String>, String> {
         // (a text that is no module is formatted with no plug-in)
         let (natives, stack) = (self.options.natives, self.options.limits.stack);

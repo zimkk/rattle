@@ -446,6 +446,12 @@ pub trait FrontEnd {
     fn analyze_near(&self, path: &str, text: &str, _at: u32, _asked: bool) -> Box<dyn Analysis> {
         self.analyze(path, text)
     }
+    /// The files on disk in which a name that the file `declared` declares may be written, as far as the project of the file `path` goes, for a search
+    /// of all its uses. `declared`: `None` for a name that is declared in no file ([`DefSite::BuiltIn`], [`DefSite::Built`]). `path` and `declared` may be
+    /// missing from the answer. Empty for a front end whose files name no other file. `Err`: why the files cannot be listed.
+    fn files_naming(&self, _path: &str, _declared: Option<&str>) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
     /// The canonically formatted text. `None`: this front end has no formatter, or `text` does not
     /// parse, which a diagnostic says. `Err`: why a text that parses is not formatted.
     fn format(&self, _path: &str, _text: &str) -> Result<Option<String>, String> {
