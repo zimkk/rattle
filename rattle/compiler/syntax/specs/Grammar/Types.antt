@@ -64,7 +64,7 @@ at_bound =
     at Lifetime
     or next "("
     or next "?"
-    or next "for"
+    or next "for" and second "<"
     or next "use" and second "<"
     or at_plain_path and non at_clause and non at_logic
 

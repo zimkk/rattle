@@ -1,0 +1,7 @@
+error: this item can't go here
+ --> misplaced_ghost.rt:5:11
+  |
+5 |     ghost one : { ℕ } = { 1 };
+  |           ^^^
+
+found 1 error

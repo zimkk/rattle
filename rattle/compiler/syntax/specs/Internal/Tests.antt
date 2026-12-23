@@ -75,7 +75,7 @@ at_bound =
     at Lifetime
     or at OpenParen
     or at Question
-    or at For
+    or at For and second_is Lt
     or at Use and second_is Lt
     or at_plain_path and non at_clause and non at_logic
 
@@ -147,7 +147,7 @@ abbrev pub at_item : Test
 at_item =
     at Pound
     or at Pub
-    or at Async and (second_is Fn or second_is Unsafe)
+    or at Async and (second_is Fn or second_is Unsafe or second_is Extern)
     or at Const and non at_const_block
     or at Final
     or at Unsafe and non (second_is OpenBrace) and non (second_is OpenBlock)
