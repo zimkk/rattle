@@ -217,6 +217,7 @@ impl<'f> Server<'f> {
             "textDocument/semanticTokens/full" => self.semantic_tokens(&params),
             "textDocument/hover" => self.hover(&params),
             "textDocument/definition" => self.definition(&params),
+            "textDocument/references" => self.references(&params),
             "textDocument/documentHighlight" => self.highlights(&params),
             "textDocument/documentSymbol" => self.symbols(&params),
             "textDocument/formatting" => self.formatting(&params),
@@ -286,6 +287,7 @@ impl<'f> Server<'f> {
                 "textDocumentSync": {"openClose": true, "change": 1, "save": true},
                 "hoverProvider": true,
                 "definitionProvider": true,
+                "referencesProvider": true,
                 "documentHighlightProvider": true,
                 "documentSymbolProvider": true,
                 "documentFormattingProvider": true,
@@ -570,6 +572,120 @@ impl<'f> Server<'f> {
             return Ok(Value::Null);
         }
         Ok(Value::Array(locations))
+    }
+
+    /// `textDocument/references`: each place that has a binding site in common with the name at the request's place, in the document and in the files that may
+    /// write the name ([`FrontEnd::files_naming`]) by the projects of all open documents. Only a file whose text holds the name, or another name that a file
+    /// searched so far gives the same thing (`from m use f as g`), is analyzed. An open document is searched as the editor has it, any other file as the
+    /// disk does. `null` where there is no such name. An error if the files cannot be listed: an answer that lacks some would read as "no use there".
+    fn references(&mut self, params: &Value) -> Result<Value, RpcError> {
+        let Some((_, analysis, offset)) = self.doc_at(params)? else {
+            return Ok(Value::Null);
+        };
+        let sites = analysis.definition(offset);
+        let token = (analysis.tokens().into_iter())
+            .rfind(|t| t.span.start <= offset && offset <= t.span.end);
+        let (Some(token), false) = (token, sites.is_empty()) else {
+            return Ok(Value::Null);
+        };
+        let own_path = uri_to_path(params["textDocument"]["uri"].as_str().expect("it is open"));
+        let doc = self.doc(params)?.0;
+        let mut texts = Texts::of(&self.docs);
+        let mut names = Names::default();
+        for site in &sites {
+            match site {
+                DefSite::ThisFile(span) => names.add(text_at(&doc.text, *span)),
+                DefSite::OtherFile { path, span } => {
+                    let text = std::fs::read_to_string(path).unwrap_or_default();
+                    names.add(text_at(&text, *span));
+                }
+                DefSite::BuiltIn { text, span, .. } => names.add(text_at(text, *span)),
+                DefSite::Built { .. } => {}
+            }
+        }
+        // (an operator's part is no name, but its declaration has been read above. A module's site is its file, where its name does not stand)
+        if names.0.is_empty() || token.kind != TokenKind::OperatorPart {
+            names.add(text_at(&doc.text, token.span));
+        }
+        let wanted: Vec<Place> = (sites.iter().cloned())
+            .map(|it| texts.place(&own_path, &doc.text, it))
+            .collect();
+
+        // what is bound inside a declaration is written nowhere else
+        let is_local = matches!(
+            token.kind,
+            TokenKind::Variable
+                | TokenKind::Binder
+                | TokenKind::Level
+                | TokenKind::Dimension
+                | TokenKind::Cofibration
+        );
+        let mut files = vec![own_path.clone()];
+        if !is_local {
+            let mut open: Vec<String> = self.docs.keys().map(|it| uri_to_path(it)).collect();
+            open.sort();
+            for site in &sites {
+                let declared = match site {
+                    DefSite::ThisFile(_) => Some(own_path.as_str()),
+                    DefSite::OtherFile { path, .. } => Some(path.as_str()),
+                    DefSite::BuiltIn { .. } | DefSite::Built { .. } => None,
+                };
+                files.extend(declared.map(str::to_owned));
+                for path in &open {
+                    if let Some(f) = self.front_ends.iter().find(|f| f.handles(path, "")) {
+                        let listed = f.files_naming(path, declared);
+                        files.extend(listed.map_err(|why| (REQUEST_FAILED, why))?);
+                    }
+                }
+            }
+        }
+        // (one file by several paths, as two projects may name it, is one)
+        let mut seen = std::collections::HashSet::new();
+        files.retain(|it| seen.insert(texts.real(it)));
+        // (a front end may hold what the last analysis made, for the next one of the same file: the user goes on in this one)
+        files.rotate_left(1);
+
+        let declarations_too = params["context"]["includeDeclaration"] != false;
+        let mut found: Vec<Value> = Vec::new();
+        // each pass searches the files that hold a name found since they were last passed over
+        loop {
+            let known = names.0.len();
+            let mut left = Vec::new();
+            for path in std::mem::take(&mut files) {
+                let Some(text) = texts.current(&path) else {
+                    continue;
+                };
+                if path != own_path && !names.are_in(&text) {
+                    left.push(path);
+                    continue;
+                }
+                let Some(f) = self.front_ends.iter().find(|f| f.handles(&path, &text)) else {
+                    continue;
+                };
+                let analysis = searched(*f, (&path, &text), &names);
+                let idx = LineIndex::new(&text);
+                let uri = texts.uri(&path);
+                for t in analysis.tokens() {
+                    let here = analysis.definition(t.span.start);
+                    let declares = here.contains(&DefSite::ThisFile(t.span));
+                    let mut places = here.into_iter().map(|it| texts.place(&path, &text, it));
+                    if !places.any(|it| wanted.contains(&it)) {
+                        continue;
+                    }
+                    if t.kind != TokenKind::OperatorPart {
+                        names.add(text_at(&text, t.span));
+                    }
+                    if declarations_too || !declares {
+                        let range = idx.range_json(t.span.start as usize, t.span.end as usize);
+                        found.push(json!({"uri": uri, "range": range}));
+                    }
+                }
+            }
+            files = left;
+            if names.0.len() == known {
+                return Ok(Value::Array(found));
+            }
+        }
     }
 
     /// `textDocument/documentHighlight`: each place in the document that has a binding site in common with the name at the
@@ -927,6 +1043,161 @@ pub fn path_to_uri(path: &str) -> String {
         }
     }
     s
+}
+
+/// The part of `text` at `span`; `None` if the text, read again since, has no such place.
+fn text_at(text: &str, span: antt_ide::Span) -> Option<&str> {
+    text.get(span.start as usize..span.end as usize)
+}
+
+/// The names under which a search looks for one thing, each as the longest part of it that a use writes in one piece: `[[` for `[[◌]]`.
+#[derive(Default)]
+struct Names(Vec<String>);
+
+impl Names {
+    /// The part of `name`, less what qualifies it: `f` of `m.f`, and of the projection `.f`.
+    fn part(name: &str) -> &str {
+        let part = name.split('◌').rev().max_by_key(|it| it.len());
+        let part = part.unwrap_or(name);
+        match part.rsplit_once('.') {
+            Some((_, last)) if !last.is_empty() => last,
+            _ => part,
+        }
+    }
+    fn add(&mut self, name: Option<&str>) {
+        let part = Names::part(name.unwrap_or(""));
+        if !part.is_empty() && !self.has(part) {
+            self.0.push(part.to_owned());
+        }
+    }
+    fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|it| it == Names::part(name))
+    }
+    fn are_in(&self, text: &str) -> bool {
+        self.0.iter().any(|it| text.contains(it.as_str()))
+    }
+}
+
+/// An analysis of a file that says of each place where one of `names` is written what it leads to. A front end may know that of most names from an analysis
+/// near one place; where it does not (a field's use, a constructor that several data types have), the whole file is analyzed.
+fn searched(f: &dyn FrontEnd, (path, text): (&str, &str), names: &Names) -> Box<dyn Analysis> {
+    let near = analyzed(f, (path, text), (0, false), None);
+    let unsaid = near.tokens().iter().any(|t| {
+        text_at(text, t.span).is_some_and(|it| names.has(it))
+            && !matches!(t.kind, TokenKind::Comment | TokenKind::String)
+            && !near.answers_at(t.span.start)
+            && near.definition(t.span.start).len() != 1
+    });
+    if !unsaid {
+        return near;
+    }
+    let whole = std::panic::AssertUnwindSafe(|| f.analyze(path, text));
+    std::panic::catch_unwind(whole).unwrap_or(near)
+}
+
+/// A binding site, the same from whichever file a search comes to it.
+#[derive(PartialEq, Eq)]
+enum Place {
+    /// in a file, as the disk has it
+    OnDisk(std::path::PathBuf, antt_ide::Span),
+    /// in the text of an open document that is not on disk yet, so that no other file can lead there
+    Unsaved(std::path::PathBuf, antt_ide::Span),
+    /// in no file
+    Nowhere(DefSite),
+}
+
+/// The files of one search: the open documents' texts and the disk's.
+struct Texts<'d> {
+    /// the open documents, each with its URI, by [`Texts::real`]
+    open: HashMap<std::path::PathBuf, (&'d str, &'d str)>,
+    real: HashMap<String, std::path::PathBuf>,
+    /// of an open document: how many bytes its text has in common with the disk's at the beginning, how many more at the end, and by how many the
+    /// disk's is longer
+    edits: HashMap<std::path::PathBuf, (usize, usize, i64)>,
+}
+
+impl<'d> Texts<'d> {
+    fn of(docs: &'d HashMap<String, Document>) -> Texts<'d> {
+        let mut texts = Texts {
+            open: HashMap::new(),
+            real: HashMap::new(),
+            edits: HashMap::new(),
+        };
+        for (uri, doc) in docs {
+            let real = texts.real(&uri_to_path(uri));
+            texts.open.insert(real, (uri, &doc.text));
+        }
+        texts
+    }
+
+    /// The file itself, behind links; the path as it is if there is no such file.
+    fn real(&mut self, path: &str) -> std::path::PathBuf {
+        if let Some(real) = self.real.get(path) {
+            return real.clone();
+        }
+        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        self.real.insert(path.to_owned(), real.clone());
+        real
+    }
+
+    /// The text to search: the editor's, if it has the file open.
+    fn current(&mut self, path: &str) -> Option<std::borrow::Cow<'d, str>> {
+        let real = self.real(path);
+        match self.open.get(&real) {
+            Some((_, text)) => Some((*text).into()),
+            None => std::fs::read_to_string(path).ok().map(Into::into),
+        }
+    }
+
+    /// The URI by which the editor calls the file.
+    fn uri(&mut self, path: &str) -> String {
+        let real = self.real(path);
+        if let Some((uri, _)) = self.open.get(&real) {
+            return (*uri).to_owned();
+        }
+        // (a library that a project mounts at `../lib` is named so. The folder is resolved and not the file, which may be a link)
+        let path = std::path::Path::new(path);
+        let climbs = path.components().any(|it| it.as_os_str() == "..");
+        let folder = path.parent().filter(|_| climbs);
+        let folder = folder.and_then(|it| std::fs::canonicalize(it).ok());
+        let place = folder.and_then(|it| Some(it.join(path.file_name()?)));
+        path_to_uri(&place.as_deref().unwrap_or(path).to_string_lossy())
+    }
+
+    /// The place of `site`, which an analysis of `text` as the file `path` gave. An analysis reads the files that it imports from disk. So a place in an
+    /// unsaved text is counted as the disk has it: what stands before the edit stays, and what stands behind it is moved.
+    fn place(&mut self, path: &str, text: &str, site: DefSite) -> Place {
+        let span = match site {
+            DefSite::ThisFile(span) => span,
+            DefSite::OtherFile { path, span } => return Place::OnDisk(self.real(&path), span),
+            site => return Place::Nowhere(site),
+        };
+        let real = self.real(path);
+        if !self.open.contains_key(&real) {
+            return Place::OnDisk(real, span);
+        }
+        let (before, behind, longer) = *self.edits.entry(real.clone()).or_insert_with(|| {
+            let saved = std::fs::read_to_string(path).unwrap_or_default();
+            let same = |(a, b): &(u8, u8)| a == b;
+            let before = text.bytes().zip(saved.bytes()).take_while(same).count();
+            let behind = (text.bytes().rev().zip(saved.bytes().rev()))
+                .take(text.len().min(saved.len()) - before)
+                .take_while(same)
+                .count();
+            (before, behind, saved.len() as i64 - text.len() as i64)
+        });
+        if span.end as usize <= before {
+            return Place::OnDisk(real, span);
+        }
+        if (span.start as usize) < text.len() - behind {
+            return Place::Unsaved(real, span);
+        }
+        let moved = |at: u32| (i64::from(at) + longer) as usize;
+        Place::OnDisk(
+            real,
+            antt_ide::Span::new(moved(span.start), moved(span.end)),
+        )
+    }
 }
 
 /// The analysis of a document whose front end panicked: one diagnostic, nothing else.

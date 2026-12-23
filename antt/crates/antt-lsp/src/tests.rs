@@ -541,6 +541,7 @@ fn a_scripted_session() {
     let caps = &by_id(1)["result"]["capabilities"];
     assert_eq!(caps["hoverProvider"], true);
     assert_eq!(caps["definitionProvider"], true);
+    assert_eq!(caps["referencesProvider"], true);
     assert_eq!(caps["documentHighlightProvider"], true);
     assert_eq!(caps["documentSymbolProvider"], true);
     assert_eq!(caps["textDocumentSync"]["change"], 1);
@@ -695,6 +696,69 @@ fn each_use_of_a_name_is_highlighted_and_its_declaration_as_a_write() {
     assert_eq!(ask((0, 0)), all);
     assert_eq!(ask((0, 2)), json!([place(0, 2, 3, 3)]));
     assert_eq!(ask((1, 5)), Value::Null, "no name");
+}
+
+/// [`Names`], with files that may write a name of any other, or why they cannot be listed; it keeps the path of each file that it analyzes.
+struct Listing(Result<Vec<String>, String>, std::cell::RefCell<Vec<String>>);
+impl FrontEnd for Listing {
+    fn name(&self) -> &str {
+        "listing"
+    }
+    fn handles(&self, _path: &str, _text: &str) -> bool {
+        true
+    }
+    fn analyze(&self, path: &str, text: &str) -> Box<dyn Analysis> {
+        self.1.borrow_mut().push(path.to_owned());
+        Names.analyze(path, text)
+    }
+    fn files_naming(&self, _path: &str, _declared: Option<&str>) -> Result<Vec<String>, String> {
+        self.0.clone()
+    }
+}
+
+#[test]
+fn a_search_analyzes_the_files_that_hold_the_name_and_says_why_it_cannot() {
+    let dir = std::env::temp_dir().join(format!("antt-lsp-references-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, text: &str| {
+        std::fs::write(dir.join(name), text).unwrap();
+        dir.join(name).display().to_string()
+    };
+    let (with, without) = (file("with", "c def"), file("without", "c other"));
+    let gone = dir.join("gone").display().to_string();
+    let ask = |front_end: &Listing| {
+        let front_ends: [&dyn FrontEnd; 1] = [front_end];
+        let mut server = Server::new(&front_ends);
+        let id_and = |method: &str, params: Value| json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        server.handle(id_and("initialize", json!({})));
+        server.handle(
+            json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": URI, "languageId": "antt", "version": 1, "text": "def a def"}}}),
+        );
+        front_end.1.borrow_mut().clear();
+        server.handle(id_and(
+            "textDocument/references",
+            json!({"textDocument": {"uri": URI}, "position": {"line": 0, "character": 7}}),
+        ))[0]
+            .clone()
+    };
+    let front_end = Listing(Ok(vec![with.clone(), without, gone]), Default::default());
+    let found = ask(&front_end);
+    let place = |start: u32, end: u32| {
+        json!({"uri": URI, "range": {"start": {"line": 0, "character": start},
+                                     "end": {"line": 0, "character": end}}})
+    };
+    // (`with` declares a `def` of its own)
+    assert_eq!(found["result"], json!([place(0, 3), place(6, 9)]));
+    assert_eq!(
+        *front_end.1.borrow(),
+        [with, crate::server::uri_to_path(URI)]
+    );
+
+    let found = ask(&Listing(Err("no such folder".into()), Default::default()));
+    assert_eq!(found["error"]["message"], "no such folder");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
