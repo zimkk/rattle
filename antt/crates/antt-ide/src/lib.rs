@@ -149,6 +149,22 @@ pub struct Token {
     pub kind: TokenKind,
 }
 
+/// A declaration, as an outline of its file lists it ([`Analysis::outline`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Symbol {
+    /// The name as the text writes it where it is declared.
+    pub name: String,
+    /// The kind that a token of that name has.
+    pub kind: TokenKind,
+    /// All of the declaration: the marks in front of it, its signature, and the clauses that follow it directly.
+    pub span: Span,
+    /// The name where it is declared, inside `span`.
+    pub name_span: Span,
+    /// The declaration that this one is a part of, as a place in the same outline: always an earlier one. (An outline is a list, since blocks nest
+    /// as deep as a text does, and a tree of them would be freed by a recursion.)
+    pub parent: Option<u32>,
+}
+
 /// Where a name is bound.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum DefSite {
@@ -327,6 +343,12 @@ pub trait Analysis {
     fn diagnostics(&self) -> Vec<Diagnostic>;
     /// In source order, non-overlapping.
     fn tokens(&self) -> Vec<Token>;
+    /// What the file declares, for an outline: a constructor stands under its data type, a field under its record, a `where` block's helper
+    /// under its definition, and what a named block declares under the block. Each comes after its parent, and siblings in the text's order.
+    /// Empty for a front end that keeps no outline, and for a text that did not parse. One that wraps another's analysis passes it on.
+    fn outline(&self) -> Vec<Symbol> {
+        Vec::new()
+    }
     /// The binding site(s) of the identifier (or operator part) containing `offset`: none when
     /// unknown, several when the name is not yet disambiguated (an overloaded constructor
     /// before elaboration picks one).

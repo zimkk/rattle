@@ -89,6 +89,96 @@ fn syntax_diagnostics(a: &dyn Analysis) -> Vec<antt_ide::Diagnostic> {
         .collect()
 }
 
+/// The outline of `src`: each declaration's name behind those of its parents, its kind, and the first and the last word of its text.
+fn outline(src: &str) -> Vec<String> {
+    let all = analyze(src).outline();
+    let text = |s: Span| &src[s.start as usize..s.end as usize];
+    let mut paths: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for s in &all {
+        assert_eq!(text(s.name_span), s.name);
+        assert!(s.span.start <= s.name_span.start && s.name_span.end <= s.span.end);
+        let path = match s.parent {
+            Some(parent) => format!("{}/{}", paths[parent as usize], s.name),
+            None => s.name.clone(),
+        };
+        let mut words = text(s.span).split_whitespace();
+        let first = words.next().unwrap();
+        let last = words.next_back().unwrap_or(first);
+        out.push(format!("{path} {:?} {first}..{last}", s.kind));
+        paths.push(path);
+    }
+    out
+}
+
+#[test]
+fn an_outline_has_what_the_file_declares() {
+    assert_eq!(
+        outline(SRC),
+        [
+            "ℕ DataType data..ℕ",
+            "ℕ/zero Constructor zero..ℕ",
+            "ℕ/suc Constructor suc..ℕ",
+            // (from the mark to the last clause, also where the clauses' head is an operator)
+            "◌+◌ Definition abbrev..n)",
+            "[[◌]] Definition abbrev..n",
+            "double Definition abbrev..]]",
+            "Path Definition abbrev..]",
+            "refl Definition abbrev..a",
+            "transp Definition abbrev..a",
+            "last Definition abbrev..b",
+            "last/go Definition go..b",
+            "hole Definition abbrev..?todo",
+        ]
+    );
+}
+
+#[test]
+fn an_outline_has_records_named_blocks_and_mutual_definitions() {
+    let src = "\
+data N : Type 0 where
+  o : N
+  s : N → N
+
+record Pair : Type 0 where
+  left : N
+  right : N
+
+mod Named where
+  inner : N
+  inner = o
+
+mutual
+  even : N → N
+  even o = o
+  even (s n) = odd n
+
+  odd : N → N
+  odd o = help where
+    help : N
+    help = o
+  odd (s n) = even n
+";
+    let a = analyze(src);
+    assert_eq!(syntax_diagnostics(&a), vec![]);
+    assert_eq!(
+        outline(src),
+        [
+            "N DataType data..N",
+            "N/o Constructor o..N",
+            "N/s Constructor s..N",
+            "Pair Record record..N",
+            "Pair/left Field left..N",
+            "Pair/right Field right..N",
+            "Named Module mod..o",
+            "Named/inner Definition inner..o",
+            "even Definition even..n",
+            "odd Definition odd..n",
+            "odd/help Definition help..o",
+        ]
+    );
+}
+
 /// A file that no project file governs is not checked. The editor shows the one error at the
 /// file's top, and the text keeps what color the lexer alone gives it: its comments, and each token's lexical color,
 /// which a program that lexes the text itself gets from [`crate::ide::lexical_kind`].

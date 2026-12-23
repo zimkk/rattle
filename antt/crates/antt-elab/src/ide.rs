@@ -29,7 +29,9 @@ pub use split::Edit;
 
 use crate::hash::{Map, Set};
 
-use antt_ide::{Analysis, DefSite, Diagnostic, FrontEnd, Hover, Severity, Token, TokenKind};
+use antt_ide::{
+    Analysis, DefSite, Diagnostic, FrontEnd, Hover, Severity, Symbol, Token, TokenKind,
+};
 
 use crate::ast::GlobalId;
 use crate::cst::{self, Cst, Expr, Item};
@@ -403,6 +405,8 @@ impl FrontEnd for Surface {
 /// Everything precomputed from one check of the file, as [`session::try_check_with`] makes it; the answers are plain data, unless the session is kept.
 pub struct SurfaceAnalysis {
     tokens: Vec<Token>,
+    /// [`Analysis::outline`]
+    outline: Vec<Symbol>,
     /// the text whose types were recorded, if not all were
     typed: Option<Span>,
     /// then, all the places that have types
@@ -1817,8 +1821,10 @@ fn analyze_in(
             signatures: Default::default(),
         })
     });
+    let outline = parsed.map_or_else(Vec::new, |it| outline(text, it));
     SurfaceAnalysis {
         tokens,
+        outline,
         typed,
         untyped: untyped.unwrap_or_default(),
         long,
@@ -1864,6 +1870,7 @@ impl SurfaceAnalysis {
     fn only(text: &str, message: String, project: Option<Located>) -> SurfaceAnalysis {
         SurfaceAnalysis {
             tokens: Vec::new(),
+            outline: Vec::new(),
             typed: None,
             untyped: Vec::new(),
             long: [false; 2],
@@ -1974,6 +1981,101 @@ fn children_of(
             Some((toks.span(name), site))
         })
         .collect()
+}
+
+/// [`Analysis::outline`] of `text`, from its tree.
+fn outline(text: &str, (toks, cst): (&Tokens, &Cst)) -> Vec<Symbol> {
+    let mut out: Vec<Symbol> = Vec::new();
+    // the last symbol under each parent
+    let mut latest: Map<Option<u32>, u32> = Map::default();
+    let push = |out: &mut Vec<Symbol>, name, kind, (first, last), parent| {
+        let at = out.len() as u32;
+        out.push(Symbol {
+            name: toks.span(name).text(text).to_owned(),
+            kind,
+            span: toks.span(first).join(toks.span(last)).into(),
+            name_span: toks.span(name).into(),
+            parent,
+        });
+        at
+    };
+    // (a stack and not recursion: blocks nest as deep as the text does)
+    let mut todo: Vec<(cst::DeclId, Option<TokIx>, Option<u32>)> = Vec::new();
+    todo.extend(cst.file.iter().rev().map(|d| (*d, None, None)));
+    while let Some((d, marks, parent)) = todo.pop() {
+        let first = marks.unwrap_or_else(|| cst.first_of_a_decl(d));
+        let all = (first, cst.last_of_a_decl(d));
+        let mut inside = |block: &cst::Block<cst::DeclId>, parent| {
+            todo.extend(block.items.iter().rev().map(|d| (*d, None, parent)));
+        };
+        let symbol = match cst.decl(d) {
+            cst::Decl::Marked { inner, .. } => {
+                todo.push((*inner, Some(first), parent));
+                continue;
+            }
+            cst::Decl::Sig { name, .. } => {
+                push(&mut out, *name, TokenKind::Definition, all, parent)
+            }
+            // (a definition's clauses stand directly below its signature, or the scope checker refuses them)
+            cst::Decl::Def { wh, .. } => {
+                let of = latest.get(&parent).copied();
+                let of = of.filter(|at| out[*at as usize].kind == TokenKind::Definition);
+                if let Some(at) = of {
+                    out[at as usize].span.end = toks.span(all.1).end;
+                }
+                if let Some(block) = wh {
+                    inside(block, of.or(parent));
+                }
+                continue;
+            }
+            cst::Decl::Data(data) => {
+                let at = push(&mut out, data.name, TokenKind::DataType, all, parent);
+                for con in &data.cons.items {
+                    if let cst::ConDecl::Con { names, ty, .. } = con {
+                        for name in names {
+                            let all = (*name, cst.expr_toks(*ty).1);
+                            push(&mut out, *name, TokenKind::Constructor, all, Some(at));
+                        }
+                    }
+                }
+                at
+            }
+            cst::Decl::Record(record) => {
+                let at = push(&mut out, record.name, TokenKind::Record, all, parent);
+                for item in &record.fields.items {
+                    if let cst::FieldDecl::Field { public, name, .. } = item {
+                        let all = (public.unwrap_or(*name), cst.last_of_a_field(item));
+                        push(&mut out, *name, TokenKind::Field, all, Some(at));
+                    }
+                }
+                at
+            }
+            cst::Decl::Module {
+                name: Some(name),
+                body,
+                ..
+            } => {
+                let at = push(&mut out, *name, TokenKind::Module, all, parent);
+                inside(body, Some(at));
+                at
+            }
+            // (a block with no name declares for what is around it)
+            cst::Decl::Module { body, .. } | cst::Decl::Mutual(body) => {
+                inside(body, parent);
+                continue;
+            }
+            cst::Decl::Ruleset { name, .. } | cst::Decl::Bundle { name, .. } => {
+                push(&mut out, *name, TokenKind::Ruleset, all, parent)
+            }
+            cst::Decl::Fixity(_)
+            | cst::Decl::Use(_)
+            | cst::Decl::Mod { .. }
+            | cst::Decl::Open(_)
+            | cst::Decl::Unfolding { .. } => continue,
+        };
+        latest.insert(parent, symbol);
+    }
+    out
 }
 
 /// The file's colored tokens, in source order: reserved words, numerals and holes by their
@@ -2742,6 +2844,9 @@ impl Analysis for SurfaceAnalysis {
     }
     fn tokens(&self) -> Vec<Token> {
         self.tokens.clone()
+    }
+    fn outline(&self) -> Vec<Symbol> {
+        self.outline.clone()
     }
     fn other_files(&self) -> Vec<String> {
         let placed = self.placed.sorted().map(|(_, (path, _))| path);
