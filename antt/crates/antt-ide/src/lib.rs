@@ -165,6 +165,15 @@ pub struct Symbol {
     pub parent: Option<u32>,
 }
 
+/// The names that can be written at a place ([`FrontEnd::names_to_write`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Offered {
+    /// what has been written of the name so far, up to the place: a name that is chosen is to stand there instead
+    pub written: Span,
+    /// each with the kind that a token of it has, the likeliest first
+    pub names: Vec<(String, TokenKind)>,
+}
+
 /// Where a name is bound.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum DefSite {
@@ -456,6 +465,10 @@ pub trait FrontEnd {
     /// `false` everywhere for a front end whose names the server is not to change.
     fn is_plain_name(&self, _word: &str) -> bool {
         false
+    }
+    /// The names that can be written at byte `at` of `text`, which is on a boundary of characters. `None` where no name is to be offered, and everywhere for a front end that offers none.
+    fn names_to_write(&self, _path: &str, _text: &str, _at: u32) -> Option<Offered> {
+        None
     }
     /// The canonically formatted text. `None`: this front end has no formatter, or `text` does not
     /// parse, which a diagnostic says. `Err`: why a text that parses is not formatted.

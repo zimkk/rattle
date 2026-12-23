@@ -323,6 +323,20 @@ impl Surface {
             .map_err(|refused| refused.to_string())
     }
 
+    /// [`FrontEnd::analyze_near`] with its own type.
+    fn analysis_near(&self, path: &str, text: &str, at: u32, asked: bool) -> SurfaceAnalysis {
+        // (right behind a word, the word is meant)
+        let behind = (text.as_bytes().get(at as usize)).is_none_or(u8::is_ascii_whitespace);
+        let at = at.saturating_sub(behind.into());
+        let (at, resolver) = (
+            Some((Span::at(at as usize), asked)),
+            (self.resolver.as_deref(), self.held.as_deref()),
+        );
+        let how = (self.enablers.as_ref(), self.keeps, at);
+        let opts = self.options.clone();
+        analyze_in(path.as_ref(), text, opts, resolver, how)
+    }
+
     /// [`FrontEnd::analyze`] with its own type, which has [`SurfaceAnalysis::goals`].
     pub fn analysis(&self, path: &str, text: &str) -> SurfaceAnalysis {
         analyze_in(
@@ -336,6 +350,54 @@ impl Surface {
                 self.at.map(|at| (at, true)),
             ),
         )
+    }
+}
+
+/// `text` with a clause, `f = ?`, for the signature that holds `at`, if it has none yet: the scope checker reads no signature without a definition.
+fn defined_at(text: &str, at: u32, stack: antt_terms::StackBudget) -> Option<String> {
+    let (toks, cst) = crate::parse_file(text, stack).ok()?;
+    let (name, end) = cst.decls.iter().find_map(|d| match d {
+        cst::Decl::Sig { name, ty, .. } => {
+            let end = toks.span(cst.expr_toks(*ty).1).end;
+            (toks.span(*name).start <= at && at < end).then_some((toks.span(*name), end))
+        }
+        _ => None,
+    })?;
+    let outline = outline(text, (&toks, &cst));
+    // (its clauses would be a part of it there)
+    let it = (outline.iter()).find(|it| it.name_span == name.into() && it.span.end == end)?;
+    let (before, behind) = text.split_at(end as usize);
+    let start = it.span.start as usize;
+    let line = before[..start].rfind('\n').map_or(0, |it| it + 1);
+    let margin = " ".repeat(before[line..start].chars().count());
+    Some(format!("{before}\n{margin}{} = ?{behind}", it.name))
+}
+
+/// The path of the module whose names are listed where `before` ends: `m` behind `from m {a} use b, `, on that line or on indented ones below it.
+fn listed_from(before: &str) -> Option<&str> {
+    // (what lies below the line and is a part of it stands further in)
+    let (mut end, mut least) = (before.len(), usize::MAX);
+    loop {
+        let start = before[..end].rfind('\n').map_or(0, |it| it + 1);
+        let line = &before[start..end];
+        let words = line.trim_start();
+        let depth = line.len() - words.len();
+        let words = words.strip_prefix("unfoldable ").unwrap_or(words);
+        let words = words.strip_prefix("pub ").unwrap_or(words);
+        if words.starts_with("from ") && (end == before.len() || depth < least) {
+            let all = &before[end - words.len()..];
+            let (module, _) = (all["from ".len()..].split_once(" use"))
+                .filter(|(_, list)| list.starts_with(char::is_whitespace))?;
+            return module.split_whitespace().next();
+        }
+        // (the line of the place itself may hold nothing yet but the space before it)
+        if !words.is_empty() || end == before.len() {
+            least = least.min(depth);
+        }
+        if least == 0 || start == 0 {
+            return None;
+        }
+        end = start - 1;
     }
 }
 
@@ -367,16 +429,7 @@ impl FrontEnd for Surface {
         Box::new(self.analysis(path, text))
     }
     fn analyze_near(&self, path: &str, text: &str, at: u32, asked: bool) -> Box<dyn Analysis> {
-        // (right behind a word, the word is meant)
-        let behind = (text.as_bytes().get(at as usize)).is_none_or(u8::is_ascii_whitespace);
-        let at = at.saturating_sub(behind.into());
-        let (at, resolver) = (
-            Some((Span::at(at as usize), asked)),
-            (self.resolver.as_deref(), self.held.as_deref()),
-        );
-        let how = (self.enablers.as_ref(), self.keeps, at);
-        let opts = self.options.clone();
-        Box::new(analyze_in(path.as_ref(), text, opts, resolver, how))
+        Box::new(self.analysis_near(path, text, at, asked))
     }
     /// The modules of each library of the project from which that of `declared` can be reached. (A host that finds modules in its own way has no project
     /// file, so none are listed.)
@@ -399,6 +452,60 @@ impl FrontEnd for Surface {
             files.extend(listed.iter().map(|it| it.display().to_string()));
         }
         Ok(files)
+    }
+    /// On the list of a line `from m use a, b`, what `m` offers; elsewhere the names in scope, by an analysis of the text with a hole in place of what is being
+    /// written: `f x ` is no term yet, and `f x ?` is one.
+    fn names_to_write(&self, path: &str, text: &str, at: u32) -> Option<antt_ide::Offered> {
+        let at = at as usize;
+        let of_a_name = |c: &char| crate::token::is_name_char(*c) || matches!(c, '.' | '«' | '»');
+        let length = |word: &mut dyn Iterator<Item = char>| -> usize {
+            word.take_while(of_a_name).map(char::len_utf8).sum()
+        };
+        let from = at - length(&mut text[..at].chars().rev());
+        let written = antt_ide::Span::new(from, at);
+        // (a number, a projection from a term in parentheses, and what is to be a new name)
+        let before = text[..from].trim_end();
+        if text[from..at].starts_with(|c: char| c == '.' || c.is_ascii_digit())
+            || before.split_whitespace().next_back() == Some("as")
+        {
+            return None;
+        }
+        if let Some(module) = listed_from(&text[..from]) {
+            // (a glob, `from m use *`, is refused for most modules. These names come as `it.a`)
+            // (a module below the file's own is one by its `mod` line)
+            let is_a_child = |line: &&str| {
+                let words = line.strip_prefix("pub ").unwrap_or(line);
+                words.starts_with("mod ") && words.split_whitespace().count() == 2
+            };
+            let children = text.lines().filter(is_a_child);
+            let line = children.map(|it| format!("{it}\n")).collect::<String>()
+                + &format!("use {module} as it\n");
+            let analysis = self.analysis_near(path, &line, 0, false);
+            let all = analysis.names_at(line.len() as u32).into_iter();
+            let names = all
+                .filter_map(|(name, kind)| Some((name.strip_prefix("it.")?.to_owned(), kind)))
+                // (what stands in a module or a data type of `m` is not listed there)
+                .filter(|(name, _)| !name.contains('.'))
+                .collect();
+            return Some(antt_ide::Offered { written, names });
+        }
+        let until = at + length(&mut text[at..].chars());
+        // (`?ℓ0` is a hole where a term is read, and a blank where a level is, which has no holes)
+        let with_a_hole = format!("{}?ℓ0{}", &text[..from], &text[until..]);
+        let with_a_hole =
+            defined_at(&with_a_hole, from as u32, self.options.limits.stack).unwrap_or(with_a_hole);
+        let analysis = self.analysis_near(path, &with_a_hole, from as u32, false);
+        // (a comment or a quoted text that holds the place holds the hole too)
+        let next = (analysis.tokens).partition_point(|t| t.span.start <= from as u32);
+        let quiet = |t: &Token| matches!(t.kind, TokenKind::Comment | TokenKind::String);
+        let holding = analysis.tokens[..next].last();
+        if holding.is_some_and(|t| quiet(t) && (from as u32) < t.span.end) {
+            return None;
+        }
+        let mut names = analysis.names_at(from as u32);
+        // (the name of what antt made itself, which no text can write)
+        names.retain(|(name, _)| !name.contains('@'));
+        Some(antt_ide::Offered { written, names })
     }
     fn is_plain_name(&self, word: &str) -> bool {
         let is_the_word =

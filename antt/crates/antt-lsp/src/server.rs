@@ -218,6 +218,7 @@ impl<'f> Server<'f> {
             "textDocument/hover" => self.hover(&params),
             "textDocument/definition" => self.definition(&params),
             "textDocument/references" => self.references(&params),
+            "textDocument/completion" => self.completion(&params),
             "textDocument/prepareRename" => self.prepare_rename(&params),
             "textDocument/rename" => self.rename(&params),
             "textDocument/documentHighlight" => self.highlights(&params),
@@ -289,6 +290,7 @@ impl<'f> Server<'f> {
                 "textDocumentSync": {"openClose": true, "change": 1, "save": true},
                 "hoverProvider": true,
                 "definitionProvider": true,
+                "completionProvider": {"triggerCharacters": ["."]},
                 "referencesProvider": true,
                 "renameProvider": {"prepareProvider": true},
                 "documentHighlightProvider": true,
@@ -717,6 +719,32 @@ impl<'f> Server<'f> {
                 return Ok(Some(()));
             }
         }
+    }
+
+    /// `textDocument/completion`: the names that can be written at the request's place, in the front end's order. Each replaces what is written of it so far, and
+    /// that part is matched against all of the name, for an editor that has another idea of where a word begins (`filter-map`, `List.map`, `ℕ`).
+    fn completion(&self, params: &Value) -> Result<Value, RpcError> {
+        let Some((doc, _)) = self.doc_or_none(params)? else {
+            return Ok(Value::Null);
+        };
+        let at = Self::offset(doc, params)?;
+        let path = uri_to_path(params["textDocument"]["uri"].as_str().expect("it is open"));
+        let f = (self.front_ends.iter()).find(|f| f.handles(&path, &doc.text));
+        let Some(offered) = f.and_then(|f| f.names_to_write(&path, &doc.text, at)) else {
+            return Ok(Value::Null);
+        };
+        let (start, end) = (offered.written.start as usize, offered.written.end as usize);
+        let range = LineIndex::new(&doc.text).range_json(start, end);
+        let item = |(at, (name, kind)): (usize, &(String, TokenKind))| {
+            json!({
+                "label": name,
+                "kind": completion_kind(*kind),
+                "sortText": format!("{at:06}"),
+                "filterText": name,
+                "textEdit": {"range": range, "newText": name},
+            })
+        };
+        Ok(offered.names.iter().enumerate().map(item).collect())
     }
 
     /// What a rename at the request's place would change: the name's stretch there and the name. `Err` where a name cannot be renamed, with the reason.
@@ -1312,6 +1340,22 @@ pub fn path_to_uri(path: &str) -> String {
         }
     }
     s
+}
+
+/// The protocol's `CompletionItemKind` for a name.
+fn completion_kind(kind: TokenKind) -> u32 {
+    match kind {
+        TokenKind::Definition | TokenKind::OperatorPart => 3,
+        TokenKind::Constructor => 4,
+        TokenKind::Field | TokenKind::Projection => 5,
+        TokenKind::Module => 9,
+        TokenKind::DataType => 13,
+        TokenKind::Keyword => 14,
+        TokenKind::Ruleset => 21,
+        TokenKind::Record => 22,
+        TokenKind::Level => 25,
+        _ => 6,
+    }
 }
 
 /// The part of `text` at `span`; `None` if the text, read again since, has no such place.
