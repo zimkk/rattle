@@ -541,6 +541,10 @@ fn a_scripted_session() {
     let caps = &by_id(1)["result"]["capabilities"];
     assert_eq!(caps["hoverProvider"], true);
     assert_eq!(caps["definitionProvider"], true);
+    assert_eq!(
+        caps["completionProvider"]["triggerCharacters"],
+        json!(["."])
+    );
     assert_eq!(caps["referencesProvider"], true);
     assert_eq!(caps["renameProvider"]["prepareProvider"], true);
     assert_eq!(caps["documentHighlightProvider"], true);
@@ -621,6 +625,15 @@ impl FrontEnd for Names {
     }
     fn handles(&self, _path: &str, _text: &str) -> bool {
         true
+    }
+    fn names_to_write(&self, _path: &str, _text: &str, at: u32) -> Option<antt_ide::Offered> {
+        (at > 0).then(|| antt_ide::Offered {
+            written: Span::new(at as usize - 1, at as usize),
+            names: vec![
+                ("zero".into(), TokenKind::Constructor),
+                ("a-b".into(), TokenKind::Definition),
+            ],
+        })
     }
     fn analyze(&self, _path: &str, text: &str) -> Box<dyn Analysis> {
         Box::new(NamesAnalysis(StubAnalysis {
@@ -760,6 +773,20 @@ fn a_search_analyzes_the_files_that_hold_the_name_and_says_why_it_cannot() {
     let found = ask(&Listing(Err("no such folder".into()), Default::default()));
     assert_eq!(found["error"]["message"], "no such folder");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The front end's order is kept, and what has been written of the name is replaced (`𝔸` is two units of UTF-16).
+#[test]
+fn a_completion_replaces_what_is_written_and_keeps_the_order() {
+    let ask = |at| asked_of_names("𝔸z", "textDocument/completion", at, true);
+    let item = |name: &str, kind: u32, sort: &str| {
+        json!({"label": name, "kind": kind, "sortText": sort, "filterText": name, "textEdit": {
+            "range": {"start": {"line": 0, "character": 2}, "end": {"line": 0, "character": 3}},
+            "newText": name}})
+    };
+    let all = json!([item("zero", 4, "000000"), item("a-b", 3, "000001")]);
+    assert_eq!(ask((0, 3)), all);
+    assert_eq!(ask((0, 0)), Value::Null);
 }
 
 #[test]
