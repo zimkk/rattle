@@ -218,6 +218,8 @@ impl<'f> Server<'f> {
             "textDocument/hover" => self.hover(&params),
             "textDocument/definition" => self.definition(&params),
             "textDocument/references" => self.references(&params),
+            "textDocument/prepareRename" => self.prepare_rename(&params),
+            "textDocument/rename" => self.rename(&params),
             "textDocument/documentHighlight" => self.highlights(&params),
             "textDocument/documentSymbol" => self.symbols(&params),
             "textDocument/formatting" => self.formatting(&params),
@@ -288,6 +290,7 @@ impl<'f> Server<'f> {
                 "hoverProvider": true,
                 "definitionProvider": true,
                 "referencesProvider": true,
+                "renameProvider": {"prepareProvider": true},
                 "documentHighlightProvider": true,
                 "documentSymbolProvider": true,
                 "documentFormattingProvider": true,
@@ -579,14 +582,56 @@ impl<'f> Server<'f> {
     /// searched so far gives the same thing (`from m use f as g`), is analyzed. An open document is searched as the editor has it, any other file as the
     /// disk does. `null` where there is no such name. An error if the files cannot be listed: an answer that lacks some would read as "no use there".
     fn references(&mut self, params: &Value) -> Result<Value, RpcError> {
+        let declarations_too = params["context"]["includeDeclaration"] != false;
+        let mut found: Vec<Value> = Vec::new();
+        let searched = self.search(params, &mut |file| {
+            let idx = LineIndex::new(file.text);
+            let uses = (file.uses.iter()).filter(|it| declarations_too || !it.declares);
+            found.extend(uses.map(|it| {
+                let range = idx.range_json(it.at.start as usize, it.at.end as usize);
+                json!({"uri": file.uri, "range": range})
+            }));
+            Ok(())
+        })?;
+        Ok(searched.map_or(Value::Null, |()| Value::Array(found)))
+    }
+
+    /// The files that may write a name which an analysis of the file `own_path` leads to `sites`, by the projects of all open documents.
+    fn files_naming(&self, own_path: &str, sites: &[DefSite]) -> Result<Vec<String>, RpcError> {
+        let mut open: Vec<String> = self.docs.keys().map(|it| uri_to_path(it)).collect();
+        open.sort();
+        let mut files = Vec::new();
+        for site in sites {
+            let declared = match site {
+                DefSite::ThisFile(_) => Some(own_path),
+                DefSite::OtherFile { path, .. } => Some(path.as_str()),
+                DefSite::BuiltIn { .. } | DefSite::Built { .. } => None,
+            };
+            files.extend(declared.map(str::to_owned));
+            for path in &open {
+                if let Some(f) = self.front_ends.iter().find(|f| f.handles(path, "")) {
+                    let listed = f.files_naming(path, declared);
+                    files.extend(listed.map_err(|why| (REQUEST_FAILED, why))?);
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// The search of [`Server::references`]: hands each file that it analyzes to `take`. `None`: no name stands at the request's place.
+    fn search(
+        &mut self,
+        params: &Value,
+        take: &mut dyn FnMut(&SearchedFile<'_>) -> Result<(), RpcError>,
+    ) -> Result<Option<()>, RpcError> {
         let Some((_, analysis, offset)) = self.doc_at(params)? else {
-            return Ok(Value::Null);
+            return Ok(None);
         };
         let sites = analysis.definition(offset);
         let token = (analysis.tokens().into_iter())
             .rfind(|t| t.span.start <= offset && offset <= t.span.end);
         let (Some(token), false) = (token, sites.is_empty()) else {
-            return Ok(Value::Null);
+            return Ok(None);
         };
         let own_path = uri_to_path(params["textDocument"]["uri"].as_str().expect("it is open"));
         let doc = self.doc(params)?.0;
@@ -612,41 +657,18 @@ impl<'f> Server<'f> {
             .collect();
 
         // what is bound inside a declaration is written nowhere else
-        let is_local = matches!(
-            token.kind,
-            TokenKind::Variable
-                | TokenKind::Binder
-                | TokenKind::Level
-                | TokenKind::Dimension
-                | TokenKind::Cofibration
-        );
+        let is_local = is_local(token.kind);
         let mut files = vec![own_path.clone()];
         if !is_local {
-            let mut open: Vec<String> = self.docs.keys().map(|it| uri_to_path(it)).collect();
-            open.sort();
-            for site in &sites {
-                let declared = match site {
-                    DefSite::ThisFile(_) => Some(own_path.as_str()),
-                    DefSite::OtherFile { path, .. } => Some(path.as_str()),
-                    DefSite::BuiltIn { .. } | DefSite::Built { .. } => None,
-                };
-                files.extend(declared.map(str::to_owned));
-                for path in &open {
-                    if let Some(f) = self.front_ends.iter().find(|f| f.handles(path, "")) {
-                        let listed = f.files_naming(path, declared);
-                        files.extend(listed.map_err(|why| (REQUEST_FAILED, why))?);
-                    }
-                }
-            }
+            files.extend(self.files_naming(&own_path, &sites)?);
         }
+        let is_unsaved = !is_local && wanted.iter().any(|it| matches!(it, Place::Unsaved(..)));
         // (one file by several paths, as two projects may name it, is one)
         let mut seen = std::collections::HashSet::new();
         files.retain(|it| seen.insert(texts.real(it)));
         // (a front end may hold what the last analysis made, for the next one of the same file: the user goes on in this one)
         files.rotate_left(1);
 
-        let declarations_too = params["context"]["includeDeclaration"] != false;
-        let mut found: Vec<Value> = Vec::new();
         // each pass searches the files that hold a name found since they were last passed over
         loop {
             let known = names.0.len();
@@ -663,11 +685,11 @@ impl<'f> Server<'f> {
                     continue;
                 };
                 let analysis = searched(*f, (&path, &text), &names);
-                let idx = LineIndex::new(&text);
-                let uri = texts.uri(&path);
+                let mut uses = Vec::new();
                 for t in analysis.tokens() {
                     let here = analysis.definition(t.span.start);
                     let declares = here.contains(&DefSite::ThisFile(t.span));
+                    let is_sure = here.len() == 1;
                     let mut places = here.into_iter().map(|it| texts.place(&path, &text, it));
                     if !places.any(|it| wanted.contains(&it)) {
                         continue;
@@ -675,17 +697,264 @@ impl<'f> Server<'f> {
                     if t.kind != TokenKind::OperatorPart {
                         names.add(text_at(&text, t.span));
                     }
-                    if declarations_too || !declares {
-                        let range = idx.range_json(t.span.start as usize, t.span.end as usize);
-                        found.push(json!({"uri": uri, "range": range}));
-                    }
+                    uses.push(Use {
+                        at: t.span,
+                        declares,
+                        is_sure,
+                    });
                 }
+                take(&SearchedFile {
+                    uri: &texts.uri(&path),
+                    path: &path,
+                    text: &text,
+                    analysis: analysis.as_ref(),
+                    uses,
+                    is_unsaved,
+                })?;
             }
             files = left;
             if names.0.len() == known {
-                return Ok(Value::Array(found));
+                return Ok(Some(()));
             }
         }
+    }
+
+    /// What a rename at the request's place would change: the name's stretch there and the name. `Err` where a name cannot be renamed, with the reason.
+    fn renamed(&mut self, params: &Value) -> Result<Renamed, RpcError> {
+        let no = |why: &str| Err((REQUEST_FAILED, why.to_owned()));
+        let own_path = uri_to_path(params["textDocument"]["uri"].as_str().unwrap_or_default());
+        let front_ends = self.front_ends;
+        let Some((doc, analysis, offset)) = self.doc_at(params)? else {
+            return no("no antt front end reads this file");
+        };
+        let sites = analysis.definition(offset);
+        let token = (analysis.tokens().into_iter())
+            .rfind(|t| t.span.start <= offset && offset <= t.span.end);
+        let (Some(token), [site]) = (token, &sites[..]) else {
+            return no(match sites.len() {
+                0 => "there is no name here that antt can follow to its declaration",
+                _ => {
+                    "this name may mean several things here, and antt cannot tell which one to rename"
+                }
+            });
+        };
+        if token.kind == TokenKind::Module {
+            return no(
+                "a module is named by its file: rename the file, and the lines that name it",
+            );
+        }
+        let there;
+        let (text, span) = match site {
+            DefSite::ThisFile(span) => (&*doc.text, *span),
+            DefSite::OtherFile { path, span } => {
+                there = std::fs::read_to_string(path).unwrap_or_default();
+                (&*there, *span)
+            }
+            DefSite::BuiltIn { .. } | DefSite::Built { .. } => {
+                return no("this is declared in no file of yours, so its name cannot be changed");
+            }
+        };
+        let name = text_at(text, span).unwrap_or_default();
+        let front_end = (front_ends.iter()).find(|f| f.handles(&own_path, &doc.text));
+        if !front_end.is_some_and(|f| f.is_plain_name(name)) {
+            return no(
+                "antt renames plain names only: not an operator with places for its arguments, nor a name written between `«` and `»`",
+            );
+        }
+        let written = text_at(&doc.text, token.span).unwrap_or_default();
+        match name_in(written, name) {
+            Some(from) => {
+                let start = token.span.start as usize + from;
+                Ok(Renamed {
+                    at: antt_ide::Span::new(start, start + name.len()),
+                    name: name.to_owned(),
+                    site: site.clone(),
+                    is_local: is_local(token.kind),
+                })
+            }
+            None => Err((
+                REQUEST_FAILED,
+                format!(
+                    "`{written}` is another name for `{name}` here: rename it at its declaration, or change the `as` on the line that brings it"
+                ),
+            )),
+        }
+    }
+
+    /// `textDocument/prepareRename`: the stretch that the editor lets the user change.
+    fn prepare_rename(&mut self, params: &Value) -> Result<Value, RpcError> {
+        let Renamed { at: span, name, .. } = self.renamed(params)?;
+        let doc = self.doc(params)?.0;
+        let range = LineIndex::new(&doc.text).range_json(span.start as usize, span.end as usize);
+        Ok(json!({"range": range, "placeholder": name}))
+    }
+
+    /// The file that declares `what`, and the names of the declaration's own parts (a data type's constructors, a record's fields).
+    fn parts_of(
+        &self,
+        own_path: &str,
+        params: &Value,
+        what: &Renamed,
+    ) -> Result<(std::path::PathBuf, Vec<String>), RpcError> {
+        let names = |analysis: &dyn Analysis, span| {
+            let outline = analysis.outline();
+            let it = outline.iter().position(|it| it.name_span == span);
+            (outline.iter())
+                .filter(|part| it.is_some() && part.parent.map(|p| p as usize) == it)
+                .map(|part| part.name.clone())
+                .collect()
+        };
+        match &what.site {
+            DefSite::OtherFile { path, span } => {
+                let text = std::fs::read_to_string(path).unwrap_or_default();
+                let f = self.front_ends.iter().find(|f| f.handles(path, &text));
+                let parts =
+                    f.map(|f| names(&*analyzed(*f, (path, &text), (0, false), None), *span));
+                Ok((real(path), parts.unwrap_or_default()))
+            }
+            DefSite::ThisFile(span) => Ok((real(own_path), names(self.doc(params)?.1, *span))),
+            DefSite::BuiltIn { .. } | DefSite::Built { .. } => Ok(Default::default()),
+        }
+    }
+
+    /// `textDocument/rename`: the new name in each place that [`Server::references`] finds under the old one. A place where another name stands for it
+    /// (`from m use f as g`) stays. All or nothing: `Err`, and no edit, if the new name is already written where the old one is used, since the two could
+    /// then be mixed up, or if the old one is written where antt cannot tell what it means.
+    fn rename(&mut self, params: &Value) -> Result<Value, RpcError> {
+        let failed = |why: String| (REQUEST_FAILED, why);
+        let new = params["newName"].as_str().unwrap_or_default().to_owned();
+        let own_path = uri_to_path(params["textDocument"]["uri"].as_str().unwrap_or_default());
+        let what = self.renamed(params)?;
+        let old = what.name.as_str();
+        let f = self.front_ends.iter().find(|f| f.handles(&own_path, ""));
+        if !f.is_some_and(|f| f.is_plain_name(&new)) {
+            return Err(failed(format!("`{new}` cannot be a name here")));
+        }
+        if new == old {
+            return Ok(json!({"changes": {}}));
+        }
+        let (old_names, new_names) = (Names(vec![old.to_owned()]), Names(vec![new.clone()]));
+
+        // what is bound inside a declaration matters in that one alone, but for the labels of arguments that others give to it by name
+        let (mut region, mut of) = (None, Names::default());
+        if what.is_local {
+            let (doc, analysis) = self.doc(params)?;
+            let outline = analysis.outline();
+            let around =
+                (outline.iter()).find(|it| it.parent.is_none() && it.span.contains(what.at.start));
+            if let Some(around) = around {
+                region = Some(around.span);
+                let inside = outline
+                    .iter()
+                    .filter(|it| around.span.contains(it.name_span.start));
+                inside.for_each(|it| of.add(Some(&it.name)));
+            }
+            let label = (old_names.places_in(&doc.text, analysis).into_iter())
+                .find(|at| is_label(&doc.text, (*at, old), &of));
+            let mut found = label.map(|at| (own_path.clone(), doc.text.clone(), at));
+            let mut texts = Texts::of(&self.docs);
+            for path in self.files_naming(&own_path, std::slice::from_ref(&what.site))? {
+                if found.is_some() {
+                    break;
+                }
+                // (its own has been looked through)
+                if texts.real(&path) == texts.real(&own_path) {
+                    continue;
+                }
+                let text = texts.current(&path).unwrap_or_default();
+                if of.0.is_empty() || of.are_in(&text) {
+                    let mut places = text.match_indices(old).map(|(at, _)| at as u32);
+                    let label = places.find(|at| is_label(&text, (*at, old), &of));
+                    found = label.map(|at| (path, text.clone().into_owned(), at));
+                }
+            }
+            if let Some((path, text, at)) = found {
+                let line = LineIndex::new(&text).line_of(at as usize) + 1;
+                return Err(failed(format!(
+                    "`{old}` at {path}:{line} may be a label for this argument, which antt cannot follow, so it renames nothing"
+                )));
+            }
+        }
+
+        // the name also stands before those of its parts, as in `List.nil`, where a use of the part is all that antt records
+        let (home, parts) = self.parts_of(&own_path, params, &what)?;
+        let is_a_module = home.file_stem().is_some_and(|it| it == old);
+
+        let mut changes = serde_json::Map::new();
+        let mut declared = false;
+        self.search(params, &mut |file| {
+            let idx = LineIndex::new(file.text);
+            let place = |at: u32| format!("{}:{}", file.path, idx.line_of(at as usize) + 1);
+            if file.is_unsaved {
+                return Err(failed(format!("the declaration of `{old}` was edited since {} was saved, and other files are read by what is saved: save it first", file.path)));
+            }
+            let matters = |at: &u32| region.is_none_or(|it| it.contains(*at));
+            let tokens = file.analysis.tokens();
+            let mut before_a_part: Vec<u32> = Vec::new();
+            for at in old_names.places_in(file.text, file.analysis) {
+                if !matters(&at) {
+                    continue;
+                }
+                let sites = file.analysis.definition(at);
+                // (such as a use in a declaration that has an error)
+                if sites.is_empty() {
+                    return Err(failed(format!("antt cannot tell what `{old}` at {} means, so it renames nothing", place(at))));
+                }
+                let end = at + old.len() as u32;
+                let whole = tokens.iter().find(|t| t.span.contains(at)).map(|t| t.span);
+                let Some(whole) = whole.filter(|it| end < it.end) else {
+                    continue;
+                };
+                let behind = text_at(file.text, antt_ide::Span { start: end, ..whole });
+                let part = behind.unwrap_or_default().trim_start_matches('.');
+                let is_home = |site: &DefSite| match site {
+                    DefSite::ThisFile(_) => real(file.path) == home,
+                    DefSite::OtherFile { path, .. } => real(path) == home,
+                    _ => false,
+                };
+                if !(parts.iter().any(|it| it == part) && sites.iter().any(is_home)) {
+                    continue;
+                }
+                if is_a_module {
+                    return Err(failed(format!("`{old}` at {} may be the module of that name, so antt renames nothing", place(at))));
+                }
+                before_a_part.push(at);
+            }
+            if file.uses.is_empty() && before_a_part.is_empty() {
+                return Ok(());
+            }
+            let taken = new_names.places_in(file.text, file.analysis).into_iter().find(matters);
+            if let Some(at) = taken {
+                return Err(failed(format!("`{new}` is already written at {}, so the two could be mixed up", place(at))));
+            }
+            let mut starts = before_a_part;
+            for it in &file.uses {
+                let written = text_at(file.text, it.at).unwrap_or_default();
+                let Some(from) = name_in(written, old) else {
+                    continue;
+                };
+                if !it.is_sure {
+                    return Err(failed(format!("`{old}` at {} may mean several things, so antt renames nothing", place(it.at.start))));
+                }
+                declared |= it.declares;
+                starts.push(it.at.start + from as u32);
+            }
+            starts.sort_unstable();
+            let edits = Vec::from_iter(starts.iter().map(|at| {
+                let range = idx.range_json(*at as usize, *at as usize + old.len());
+                json!({"range": range, "newText": new})
+            }));
+            if !edits.is_empty() {
+                changes.insert(file.uri.to_owned(), Value::Array(edits));
+            }
+            Ok(())
+        })?;
+        if !declared {
+            return Err(failed(format!(
+                "the declaration of `{old}` is not where it was when this file was read: save the files and try again"
+            )));
+        }
+        Ok(json!({"changes": changes}))
     }
 
     /// `textDocument/documentHighlight`: each place in the document that has a binding site in common with the name at the
@@ -1050,6 +1319,56 @@ fn text_at(text: &str, span: antt_ide::Span) -> Option<&str> {
     text.get(span.start as usize..span.end as usize)
 }
 
+/// Whether a name of this kind is bound inside a declaration, so that its uses stand in its file.
+fn is_local(kind: TokenKind) -> bool {
+    use TokenKind::{Binder, Cofibration, Dimension, Level, Variable};
+    matches!(kind, Variable | Binder | Level | Dimension | Cofibration)
+}
+
+/// Whether the word `name` at `at` is the label of a named argument, `f {name = a}`, of something that `of` names, as far as the text tells: one of them
+/// stands before it with no empty line between. `of` empty: of anything.
+fn is_label(text: &str, (at, name): (u32, &str), of: &Names) -> bool {
+    let (before, behind) = (&text[..at as usize], &text[at as usize + name.len()..]);
+    let paragraph = before.rfind("\n\n").map_or(before, |it| &before[it..]);
+    before.trim_end().ends_with('{')
+        && behind.trim_start().starts_with('=')
+        && (of.0.is_empty() || of.are_in(paragraph))
+}
+
+/// What a rename is to change.
+struct Renamed {
+    /// the name at the request's place
+    at: antt_ide::Span,
+    name: String,
+    site: DefSite,
+    is_local: bool,
+}
+
+/// Where `name` begins in `written`, a token that names it: at the end, behind what qualifies it. `None` for a token that is another name for the same thing.
+fn name_in(written: &str, name: &str) -> Option<usize> {
+    let before = written.strip_suffix(name)?;
+    (before.is_empty() || before.ends_with('.')).then_some(before.len())
+}
+
+/// A file that [`Server::search`] has analyzed.
+struct SearchedFile<'f> {
+    uri: &'f str,
+    path: &'f str,
+    text: &'f str,
+    analysis: &'f dyn Analysis,
+    uses: Vec<Use>,
+    /// whether the name is declared in what was edited since a save, so that a use in another file is not found
+    is_unsaved: bool,
+}
+
+/// A place in it where the name that is looked for, or another name for the same thing, is written.
+struct Use {
+    at: antt_ide::Span,
+    declares: bool,
+    /// whether it can mean nothing else
+    is_sure: bool,
+}
+
 /// The names under which a search looks for one thing, each as the longest part of it that a use writes in one piece: `[[` for `[[◌]]`.
 #[derive(Default)]
 struct Names(Vec<String>);
@@ -1073,6 +1392,29 @@ impl Names {
     fn has(&self, name: &str) -> bool {
         self.0.iter().any(|it| it == Names::part(name))
     }
+    /// Where `text` writes one of the names as a whole word, outside comments and quoted texts. (Not by the tokens of `analysis`: a word that leads nowhere has none.)
+    fn places_in(&self, text: &str, analysis: &dyn Analysis) -> Vec<u32> {
+        let parts = |c: char| c.is_whitespace() || "(){}⦃⦄.;,@\"«»".contains(c);
+        let whole = |at: usize, name: &str| {
+            text[..at].chars().next_back().is_none_or(parts)
+                && text[at + name.len()..].chars().next().is_none_or(parts)
+        };
+        let is_quiet =
+            |t: &antt_ide::Token| matches!(t.kind, TokenKind::Comment | TokenKind::String);
+        let mut quiet = analysis.tokens();
+        quiet.retain(is_quiet);
+        quiet.sort_by_key(|t| t.span.start);
+        let is_read = |at: &u32| {
+            let next = quiet.partition_point(|t| t.span.start <= *at);
+            !quiet[..next].last().is_some_and(|t| t.span.contains(*at))
+        };
+        (self.0.iter())
+            .flat_map(|name| text.match_indices(name.as_str()))
+            .filter(|(at, name)| whole(*at, name))
+            .map(|(at, _)| at as u32)
+            .filter(is_read)
+            .collect()
+    }
     fn are_in(&self, text: &str) -> bool {
         self.0.iter().any(|it| text.contains(it.as_str()))
     }
@@ -1082,12 +1424,8 @@ impl Names {
 /// near one place; where it does not (a field's use, a constructor that several data types have), the whole file is analyzed.
 fn searched(f: &dyn FrontEnd, (path, text): (&str, &str), names: &Names) -> Box<dyn Analysis> {
     let near = analyzed(f, (path, text), (0, false), None);
-    let unsaid = near.tokens().iter().any(|t| {
-        text_at(text, t.span).is_some_and(|it| names.has(it))
-            && !matches!(t.kind, TokenKind::Comment | TokenKind::String)
-            && !near.answers_at(t.span.start)
-            && near.definition(t.span.start).len() != 1
-    });
+    let unsaid = (names.places_in(text, near.as_ref()).into_iter())
+        .any(|at| !near.answers_at(at) && near.definition(at).len() != 1);
     if !unsaid {
         return near;
     }
@@ -1104,6 +1442,11 @@ enum Place {
     Unsaved(std::path::PathBuf, antt_ide::Span),
     /// in no file
     Nowhere(DefSite),
+}
+
+/// The file itself, behind links; the path as it is if there is no such file.
+fn real(path: &str) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
 }
 
 /// The files of one search: the open documents' texts and the disk's.
@@ -1130,12 +1473,12 @@ impl<'d> Texts<'d> {
         texts
     }
 
-    /// The file itself, behind links; the path as it is if there is no such file.
+    /// [`real`], asked of the disk once.
     fn real(&mut self, path: &str) -> std::path::PathBuf {
         if let Some(real) = self.real.get(path) {
             return real.clone();
         }
-        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        let real = real(path);
         self.real.insert(path.to_owned(), real.clone());
         real
     }

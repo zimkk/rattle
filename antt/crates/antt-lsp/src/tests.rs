@@ -542,6 +542,7 @@ fn a_scripted_session() {
     assert_eq!(caps["hoverProvider"], true);
     assert_eq!(caps["definitionProvider"], true);
     assert_eq!(caps["referencesProvider"], true);
+    assert_eq!(caps["renameProvider"]["prepareProvider"], true);
     assert_eq!(caps["documentHighlightProvider"], true);
     assert_eq!(caps["documentSymbolProvider"], true);
     assert_eq!(caps["textDocumentSync"]["change"], 1);
