@@ -1,7 +1,7 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! `textDocument/references` over a project of two libraries, on the server and the surface front end that `antt lsp` puts together.
+//! `textDocument/references` and `textDocument/rename` over a project of two libraries, on the server and the surface front end that `antt lsp` puts together.
 
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -48,19 +48,19 @@ fn project(tag: &str) -> PathBuf {
     std::fs::canonicalize(dir).expect("it is there")
 }
 
-/// A session in which `file` is opened, and then edited if a text is given; the uses of the name that begins at each of `at` (line and column, from 0),
-/// each as `File:line:column`, sorted.
-fn references(
+/// The answers, each a result or an error's message, of a session in which `file` is opened, and then edited if a text is given, to `method` at each of
+/// `at` (line and column, from 0) with the parameters `more`. The project's folder is written `DIR`.
+fn answers(
     tag: &'static str,
     (file, edited): (&'static str, Option<String>),
+    method: &'static str,
     at: &'static [(u32, u32)],
-    declaration_too: bool,
-) -> Vec<Vec<String>> {
+    more: Value,
+) -> Vec<Result<Value, String>> {
     let dir = project(tag);
-    let uri = |file: &str| format!("file://{}", dir.join(file).display());
-    let own = uri(file);
+    let own = format!("file://{}", dir.join(file).display());
     let text = std::fs::read_to_string(dir.join(file)).expect("it is there");
-    let below = format!("file://{}/", dir.display());
+    let folder = dir.display().to_string();
     let answers = antt_terms::with_large_stack(move |stack| {
         let surface = antt_elab::ide::Surface::on_stack(stack).past_holes();
         let front_ends: [&dyn antt_ide::FrontEnd; 1] = [&surface];
@@ -76,29 +76,81 @@ fn references(
                 "textDocument": {"uri": own, "version": 2}, "contentChanges": [{"text": text}]}}),
             );
         }
-        let mut ask = |(line, character): (u32, u32)| -> Vec<String> {
-            let out = server.handle(
-                json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/references", "params": {
-                "textDocument": {"uri": own}, "position": {"line": line, "character": character},
-                "context": {"includeDeclaration": declaration_too}}}),
-            );
-            let place = |it: &Value| {
-                let start = &it["range"]["start"];
-                let file = it["uri"].as_str().expect("a file");
-                let file = file.strip_prefix(&below).expect("a file of the project");
-                format!("{file}:{}:{}", start["line"], start["character"])
-            };
-            let found = out[0]["result"].as_array();
-            let mut found: Vec<String> = (found.unwrap_or_else(|| panic!("{:?}", out[0])).iter())
-                .map(place)
-                .collect();
-            found.sort();
-            found
+        let mut ask = |(line, character): (u32, u32)| {
+            let mut params = more.clone();
+            params["textDocument"] = json!({"uri": own});
+            params["position"] = json!({"line": line, "character": character});
+            let out = server
+                .handle(json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params}));
+            let out: Value = serde_json::from_str(&out[0].to_string().replace(&folder, "DIR"))
+                .expect("it was JSON");
+            match out["error"]["message"].as_str() {
+                Some(why) => Err(why.to_owned()),
+                None => Ok(out["result"].clone()),
+            }
         };
         at.iter().map(|it| ask(*it)).collect::<Vec<_>>()
     });
     std::fs::remove_dir_all(dir).expect("removed");
     answers
+}
+
+/// `File:line:column` of the start of a range in the file `uri`.
+fn place(uri: &str, range: &Value) -> String {
+    let file = uri
+        .strip_prefix("file://DIR/")
+        .expect("a file of the project");
+    let start = &range["start"];
+    format!("{file}:{}:{}", start["line"], start["character"])
+}
+
+/// The uses of the name at each of `at`, sorted.
+fn references(
+    tag: &'static str,
+    file: (&'static str, Option<String>),
+    at: &'static [(u32, u32)],
+    declaration_too: bool,
+) -> Vec<Vec<String>> {
+    let context = json!({"context": {"includeDeclaration": declaration_too}});
+    let found = answers(tag, file, "textDocument/references", at, context);
+    let places = |found: Result<Value, String>| {
+        let found = found.expect("an answer");
+        let found = found.as_array().expect("a name stands there");
+        let mut found = Vec::from_iter(
+            (found.iter()).map(|it| place(it["uri"].as_str().expect("a file"), &it["range"])),
+        );
+        found.sort();
+        found
+    };
+    found.into_iter().map(places).collect()
+}
+
+/// The places at which the name at each of `at` becomes `new`, sorted, or why it does not.
+fn renamed(
+    tag: &'static str,
+    file: (&'static str, Option<String>),
+    at: &'static [(u32, u32)],
+    new: &str,
+) -> Vec<Result<Vec<String>, String>> {
+    let answered = answers(
+        tag,
+        file,
+        "textDocument/rename",
+        at,
+        json!({"newName": new}),
+    );
+    let places = |changes: Value| {
+        let changes = changes["changes"].as_object().expect("changes");
+        let of_a_file = |(uri, edits): (&String, &Value)| {
+            let edits = edits.as_array().expect("edits");
+            assert!(edits.iter().all(|it| it["newText"] == new));
+            Vec::from_iter(edits.iter().map(|it| place(uri, &it["range"])))
+        };
+        let mut found = Vec::from_iter(changes.iter().flat_map(of_a_file));
+        found.sort();
+        found
+    };
+    (answered.into_iter()).map(|it| it.map(places)).collect()
 }
 
 /// The uses of `flip`, which `app` calls `turn`: `Two` never writes `flip`.
@@ -172,4 +224,106 @@ fn a_bound_variable_is_found_in_its_scope() {
     let found = references("bound", ("app/src/One.antt", None), &[(3, 6)], true);
     let own = ["3:21", "3:25", "3:6"].map(|at| format!("app/src/One.antt:{at}"));
     assert_eq!(found, [own]);
+}
+
+/// `One` gives `flip` another name, which stays, and so does the `flip` of `Beside`.
+#[test]
+fn a_rename_changes_the_name_where_it_is_written_and_no_other_name_for_it() {
+    let file = ("app/src/One.antt", None);
+    let found = renamed("rename", file, &[(0, 31), (6, 14)], "changed");
+    let of_flip = [
+        "app/src/One.antt:0:31",
+        "base/src/Base.antt:10:8",
+        "base/src/Base.antt:4:4",
+        "base/src/Base.antt:5:0",
+        "base/src/Base.antt:6:0",
+    ];
+    // (behind the dot of `x.held`)
+    let of_the_field = [
+        "app/src/One.antt:6:15",
+        "app/src/Two.antt:6:17",
+        "base/src/Base.antt:14:6",
+    ];
+    assert_eq!(found[0].as_ref().unwrap(), &of_flip);
+    assert_eq!(found[1].as_ref().unwrap(), &of_the_field);
+}
+
+/// A data type's name before a constructor's, and a bound name.
+#[test]
+fn a_rename_reaches_the_name_before_a_part() {
+    let text = "pub from base.Base use B, Box, flip as turn, ◌⊕◌\n\npub one : (x : B) → B\none x = B.f\n\npub two : (x : B) → B\ntwo x = x\n";
+    let file = "app/src/One.antt";
+    let found = renamed("part", (file, Some(text.into())), &[(2, 15), (3, 4)], "D");
+    let of_the_type = found[0].as_ref().unwrap();
+    assert!(of_the_type.contains(&format!("{file}:3:8")), "{found:?}");
+    assert!(of_the_type.contains(&"base/src/Base.antt:0:9".to_string()));
+    assert_eq!(found[1], Ok(vec![format!("{file}:3:4")]));
+}
+
+#[test]
+fn a_rename_that_could_change_a_meaning_is_refused() {
+    let refused = |tag, text: Option<&str>, at, new: &str, why: &str| {
+        let file = ("app/src/One.antt", text.map(str::to_owned));
+        let found = renamed(tag, file, at, new);
+        let said = found[0].as_ref().unwrap_err();
+        assert!(said.contains(why), "{said}");
+    };
+    refused(
+        "taken",
+        None,
+        &[(0, 31)],
+        "twice",
+        "`twice` is already written at DIR/app/src/One.antt:3",
+    );
+    refused(
+        "alias",
+        None,
+        &[(3, 10)],
+        "other",
+        "`turn` is another name for `flip`",
+    );
+    refused("operator", None, &[(3, 23)], "other", "plain names only");
+    refused(
+        "module",
+        None,
+        &[(0, 14)],
+        "other",
+        "a module is named by its file",
+    );
+    refused("no-name", None, &[(0, 31)], "a b", "`a b` cannot be a name");
+    refused(
+        "reserved",
+        None,
+        &[(0, 31)],
+        "where",
+        "`where` cannot be a name",
+    );
+    let labels = "from base.Base use B, t\n\npub k : {n : B} → B → B\nk {n = m} x = m\n\npub u : B\nu = k {n = t} t\n";
+    refused(
+        "label",
+        Some(labels),
+        &[(2, 9)],
+        "other",
+        "may be a label for this argument",
+    );
+    let wrong =
+        "from base.Base use B, flip\n\npub u : B\nu = flip t\n\npub v : B\nv = missing flip.flip\n";
+    refused(
+        "unknown",
+        Some(wrong),
+        &[(0, 22)],
+        "other",
+        "antt cannot tell what `flip`",
+    );
+}
+
+/// The other files are read by what is saved, where the declaration does not stand yet.
+#[test]
+fn a_rename_waits_until_the_declaration_is_saved() {
+    let file = "base/src/Base.antt";
+    let text = FILES.iter().find(|it| it.0 == file).expect("it is there").1;
+    let edited = format!("{text}\npub fresh : B\nfresh = t\n");
+    let found = renamed("fresh", (file, Some(edited)), &[(16, 4)], "other");
+    let said = found[0].as_ref().unwrap_err();
+    assert!(said.contains("save it first"), "{said}");
 }

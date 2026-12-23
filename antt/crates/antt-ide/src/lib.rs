@@ -452,6 +452,11 @@ pub trait FrontEnd {
     fn files_naming(&self, _path: &str, _declared: Option<&str>) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
+    /// Whether `word` alone, as it is written, can be the name of a declaration: one word that is not reserved, and no operator with places for arguments.
+    /// `false` everywhere for a front end whose names the server is not to change.
+    fn is_plain_name(&self, _word: &str) -> bool {
+        false
+    }
     /// The canonically formatted text. `None`: this front end has no formatter, or `text` does not
     /// parse, which a diagnostic says. `Err`: why a text that parses is not formatted.
     fn format(&self, _path: &str, _text: &str) -> Result<Option<String>, String> {

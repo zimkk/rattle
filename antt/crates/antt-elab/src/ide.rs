@@ -400,6 +400,15 @@ impl FrontEnd for Surface {
         }
         Ok(files)
     }
+    fn is_plain_name(&self, word: &str) -> bool {
+        let is_the_word =
+            |t: &crate::token::Token| t.kind == TokKind::Name && t.span == Span::new(0, word.len());
+        !word.contains(['◌', '«'])
+            && crate::token::lex(word).is_ok_and(|toks| {
+                let mut words = toks.toks.iter().filter(|t| !t.kind.is_virtual());
+                words.next().is_some_and(is_the_word) && words.all(|t| t.kind == TokKind::Eof)
+            })
+    }
     fn format(&self, path: &str, text: &str) -> Result<Option<String>, String> {
         // (a text that is no module is formatted with no plug-in)
         let (natives, stack) = (self.options.natives, self.options.limits.stack);
