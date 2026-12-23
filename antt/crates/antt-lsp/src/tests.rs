@@ -541,6 +541,8 @@ fn a_scripted_session() {
     let caps = &by_id(1)["result"]["capabilities"];
     assert_eq!(caps["hoverProvider"], true);
     assert_eq!(caps["definitionProvider"], true);
+    assert_eq!(caps["documentHighlightProvider"], true);
+    assert_eq!(caps["documentSymbolProvider"], true);
     assert_eq!(caps["textDocumentSync"]["change"], 1);
     assert_eq!(caps["textDocumentSync"]["save"], true);
     let legend = caps["semanticTokensProvider"]["legend"]["tokenTypes"]
@@ -605,6 +607,132 @@ fn a_scripted_session() {
     // unknown method
     assert_eq!(by_id(5)["error"]["code"], -32601);
     assert_eq!(by_id(6)["result"], Value::Null);
+}
+
+/// A front end for which each word is a name, declared where it stands first. Its outline has a chain of 100 declarations, each a part of the one
+/// before, and one beside them, all at the first word.
+struct Names;
+struct NamesAnalysis(StubAnalysis);
+impl FrontEnd for Names {
+    fn name(&self) -> &str {
+        "names"
+    }
+    fn handles(&self, _path: &str, _text: &str) -> bool {
+        true
+    }
+    fn analyze(&self, _path: &str, text: &str) -> Box<dyn Analysis> {
+        Box::new(NamesAnalysis(StubAnalysis {
+            text: text.to_owned(),
+            read: Vec::new(),
+            project: None,
+        }))
+    }
+}
+impl Analysis for NamesAnalysis {
+    fn diagnostics(&self) -> Vec<Diagnostic> {
+        Vec::new()
+    }
+    fn tokens(&self) -> Vec<Token> {
+        self.0.tokens()
+    }
+    fn definition(&self, offset: u32) -> Vec<DefSite> {
+        let words = self.0.words();
+        let here = words.iter().find(|(s, _)| s.contains(offset));
+        let first = here.and_then(|(_, w)| words.iter().find(|(_, it)| it == w));
+        first
+            .map(|(s, _)| DefSite::ThisFile(*s))
+            .into_iter()
+            .collect()
+    }
+    fn hover(&self, _offset: u32) -> Option<Hover> {
+        None
+    }
+    fn outline(&self) -> Vec<antt_ide::Symbol> {
+        let symbol = |name: String, kind, parent| antt_ide::Symbol {
+            name,
+            kind,
+            span: Span::new(0, 5),
+            name_span: Span::new(0, 1),
+            parent,
+        };
+        let chain =
+            (0..100).map(|n: u32| symbol(format!("d{n}"), TokenKind::Module, n.checked_sub(1)));
+        chain
+            .chain([symbol("beside".into(), TokenKind::DataType, None)])
+            .collect()
+    }
+}
+
+/// The answer to `method` about a document that holds `text`, at `at` (line, column), from a client that does or does not take trees of symbols.
+fn asked_of_names(text: &str, method: &str, at: (u32, u32), nests: bool) -> Value {
+    let front_ends: [&dyn FrontEnd; 1] = [&Names];
+    let mut server = Server::new(&front_ends);
+    server.handle(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities":
+        {"textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": nests}}}}}),
+    );
+    server.handle(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": URI, "languageId": "antt", "version": 1, "text": text}}}),
+    );
+    let out = server.handle(
+        json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": {
+        "textDocument": {"uri": URI}, "position": {"line": at.0, "character": at.1}}}),
+    );
+    out[0]["result"].clone()
+}
+
+#[test]
+fn each_use_of_a_name_is_highlighted_and_its_declaration_as_a_write() {
+    let ask = |at| asked_of_names("a b\n𝔸 a - a", "textDocument/documentHighlight", at, true);
+    let place = |line: u32, start: u32, end: u32, kind: u32| {
+        json!({"range": {"start": {"line": line, "character": start},
+                         "end": {"line": line, "character": end}}, "kind": kind})
+    };
+    // (`𝔸` is two units of UTF-16)
+    let all = json!([place(0, 0, 1, 3), place(1, 3, 4, 2), place(1, 7, 8, 2)]);
+    assert_eq!(ask((1, 3)), all);
+    assert_eq!(ask((0, 0)), all);
+    assert_eq!(ask((0, 2)), json!([place(0, 2, 3, 3)]));
+    assert_eq!(ask((1, 5)), Value::Null, "no name");
+}
+
+#[test]
+fn an_outline_is_a_tree_of_bounded_depth_or_a_list() {
+    let method = "textDocument/documentSymbol";
+    let tree = asked_of_names("a b c", method, (0, 0), true);
+    let top = tree.as_array().unwrap();
+    assert_eq!(top.len(), 2);
+    assert_eq!(
+        (&top[0]["name"], &top[0]["kind"]),
+        (&json!("d0"), &json!(2))
+    );
+    assert_eq!(
+        (&top[1]["name"], &top[1]["kind"]),
+        (&json!("beside"), &json!(10))
+    );
+    assert_eq!(top[0]["range"]["end"], json!({"line": 0, "character": 5}));
+    assert_eq!(
+        top[0]["selectionRange"]["end"],
+        json!({"line": 0, "character": 1})
+    );
+    // (the chain goes down 64 levels, and the rest of it stands side by side, in order)
+    let (mut at, mut depth) = (&top[0], 0);
+    while at["children"].as_array().unwrap().len() == 1 {
+        (at, depth) = (&at["children"][0], depth + 1);
+    }
+    let deepest = at["children"].as_array().unwrap();
+    assert_eq!((depth, deepest.len()), (63, 36));
+    assert_eq!(
+        (&deepest[0]["name"], &deepest[35]["name"]),
+        (&json!("d64"), &json!("d99"))
+    );
+
+    let list = asked_of_names("a b c", method, (0, 0), false);
+    assert_eq!(list.as_array().unwrap().len(), 101);
+    assert_eq!(list[0].get("containerName"), None);
+    assert_eq!(list[1]["containerName"], "d0");
+    assert_eq!(list[1]["location"]["uri"], URI);
 }
 
 /// A server over the stub that checks the read files no more often than `every`; a fresh temporary

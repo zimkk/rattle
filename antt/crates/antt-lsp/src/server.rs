@@ -48,6 +48,8 @@ pub struct Server<'f> {
     front_ends: &'f [&'f dyn FrontEnd],
     docs: HashMap<String, Document>,
     initialized: bool,
+    /// Whether the client takes the symbols of a document as a tree.
+    nests_symbols: bool,
     shutdown: bool,
     /// When the files the open documents' analyses read were last checked for changes on disk.
     looked: Option<std::time::Instant>,
@@ -151,6 +153,7 @@ impl<'f> Server<'f> {
             front_ends,
             docs: HashMap::new(),
             initialized: false,
+            nests_symbols: false,
             shutdown: false,
             looked: None,
             look_every: std::time::Duration::from_secs(1),
@@ -203,6 +206,8 @@ impl<'f> Server<'f> {
             )),
             "initialize" => {
                 self.initialized = true;
+                let symbols = &params["capabilities"]["textDocument"]["documentSymbol"];
+                self.nests_symbols = symbols["hierarchicalDocumentSymbolSupport"] == true;
                 Ok(self.capabilities())
             }
             "shutdown" => {
@@ -212,6 +217,8 @@ impl<'f> Server<'f> {
             "textDocument/semanticTokens/full" => self.semantic_tokens(&params),
             "textDocument/hover" => self.hover(&params),
             "textDocument/definition" => self.definition(&params),
+            "textDocument/documentHighlight" => self.highlights(&params),
+            "textDocument/documentSymbol" => self.symbols(&params),
             "textDocument/formatting" => self.formatting(&params),
             _ => Err((METHOD_NOT_FOUND, format!("no such method: {method}"))),
         };
@@ -279,6 +286,8 @@ impl<'f> Server<'f> {
                 "textDocumentSync": {"openClose": true, "change": 1, "save": true},
                 "hoverProvider": true,
                 "definitionProvider": true,
+                "documentHighlightProvider": true,
+                "documentSymbolProvider": true,
                 "documentFormattingProvider": true,
                 "semanticTokensProvider": {
                     "legend": {"tokenTypes": legend, "tokenModifiers": []},
@@ -563,6 +572,88 @@ impl<'f> Server<'f> {
         Ok(Value::Array(locations))
     }
 
+    /// `textDocument/documentHighlight`: each place in the document that has a binding site in common with the name at the
+    /// request's place, the declaration itself (a write, to the protocol) among them. `null` where there is no such name. It
+    /// analyzes nothing beyond what a jump from that place would. So the use of a field in a declaration that has no types
+    /// yet is missing ([`Analysis::answers_at`]), and an overloaded constructor there stands for each that it may be.
+    fn highlights(&mut self, params: &Value) -> Result<Value, RpcError> {
+        let Some((doc, analysis, offset)) = self.doc_at(params)? else {
+            return Ok(Value::Null);
+        };
+        let sites = analysis.definition(offset);
+        if sites.is_empty() {
+            return Ok(Value::Null);
+        }
+        let idx = LineIndex::new(&doc.text);
+        let highlights: Vec<Value> = (analysis.tokens().into_iter())
+            .filter(|t| (analysis.definition(t.span.start).iter()).any(|it| sites.contains(it)))
+            .map(|t| {
+                let declares = sites.contains(&DefSite::ThisFile(t.span));
+                json!({
+                    "range": idx.range_json(t.span.start as usize, t.span.end as usize),
+                    "kind": if declares { 3 } else { 2 },
+                })
+            })
+            .collect();
+        Ok(Value::Array(highlights))
+    }
+
+    /// `textDocument/documentSymbol`: the front end's outline, as a tree, or as a list for a client that takes no tree.
+    fn symbols(&self, params: &Value) -> Result<Value, RpcError> {
+        let Some((doc, analysis)) = self.doc_or_none(params)? else {
+            return Ok(Value::Null);
+        };
+        let idx = LineIndex::new(&doc.text);
+        let range = |s: antt_ide::Span| idx.range_json(s.start as usize, s.end as usize);
+        let outline = analysis.outline();
+        if !self.nests_symbols {
+            let uri = &params["textDocument"]["uri"];
+            let flat = outline.iter().map(|s| {
+                let mut it = json!({
+                    "name": s.name,
+                    "kind": symbol_kind(s.kind),
+                    "location": {"uri": uri, "range": range(s.span)},
+                });
+                if let Some(parent) = s.parent {
+                    it["containerName"] = outline[parent as usize].name.as_str().into();
+                }
+                it
+            });
+            return Ok(flat.collect());
+        }
+        // JSON is written by a recursion, so what lies deeper than this stands beside its parent
+        const DEEPEST: usize = 64;
+        let mut depths: Vec<usize> = Vec::with_capacity(outline.len());
+        let mut parents: Vec<Option<usize>> = Vec::with_capacity(outline.len());
+        for s in &outline {
+            let parent = match s.parent.map(|it| it as usize) {
+                Some(it) if depths[it] == DEEPEST => parents[it],
+                it => it,
+            };
+            depths.push(parent.map_or(0, |it| depths[it] + 1));
+            parents.push(parent);
+        }
+        // (from the last to the first, so that each has all its children when it goes to its parent)
+        let mut children: Vec<Vec<Value>> = vec![Vec::new(); outline.len()];
+        let mut top = Vec::new();
+        for (at, s) in outline.iter().enumerate().rev() {
+            let mut below = std::mem::take(&mut children[at]);
+            below.reverse();
+            let it = json!({
+                "name": s.name,
+                "kind": symbol_kind(s.kind),
+                "range": range(s.span),
+                "selectionRange": range(s.name_span),
+                "children": below,
+            });
+            parents[at]
+                .map_or(&mut top, |it| &mut children[it])
+                .push(it);
+        }
+        top.reverse();
+        Ok(Value::Array(top))
+    }
+
     /// `textDocument/formatting`: the front end's canonical form of the whole document as one edit
     /// replacing all of it — or no edits when the text is already canonical, and `null` when the
     /// front end has no formatter or the text does not parse (the editor then leaves the buffer
@@ -590,6 +681,19 @@ impl<'f> Server<'f> {
                 json!([{"range": idx.range_json(0, doc.text.len()), "newText": out}])
             }
         })
+    }
+}
+
+/// The protocol's `SymbolKind` for a declaration of this kind.
+fn symbol_kind(kind: TokenKind) -> u32 {
+    match kind {
+        TokenKind::Module => 2,
+        TokenKind::Field => 8,
+        TokenKind::DataType => 10,
+        TokenKind::Ruleset => 14,
+        TokenKind::Constructor => 22,
+        TokenKind::Record => 23,
+        _ => 12,
     }
 }
 
