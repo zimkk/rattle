@@ -338,6 +338,9 @@ fn an_item_in_a_body_ends_where_it_would_in_a_file() {
     check_in_body("const fn f<const N: usize>() -> A<{ N }, { 1 }> where T: B, {}");
     check_in_body("unsafe fn f() requires { a } total_if { b } ensures c { d } {}");
     check_in_body("impl<const N: usize> A for *const B {}");
+    check_in_body("ghost a : { b } = { c };");
+    check_in_body("pub ghost { a };");
+    check_in_body("async extern \"C\" fn f() {}");
 }
 
 #[test]
@@ -349,6 +352,24 @@ fn a_name_in_an_item_in_a_body_starts_no_clause() {
     check_in_body("fn f() -> &'a spec {}");
     check_in_body("fn f() -> spec spec { a } {}");
     check_in_body("extern \"C\" fn f() -> ! where T: 'a spec { a } {}");
+}
+
+#[test]
+fn a_clause_for_a_target_can_follow_a_bound() {
+    check(
+        "fn f() -> impl A for \"x\" { a } {}",
+        "Function [f] [ a ] [{}];",
+    );
+    check(
+        "fn f() -> impl A + for<'a> B<'a> for \"x\" { a } {}",
+        "Function [f] [ a ] [{}];",
+    );
+}
+
+#[test]
+fn a_hint_can_stand_before_a_literal() {
+    let hinted = "{ match a { #[allow(b)] 'a' => 1, #[doc = \"c\"] \"d\" => 2 } }";
+    assert!(syntax::parse_body(hinted).is_ok());
 }
 
 #[test]

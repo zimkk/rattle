@@ -123,6 +123,7 @@ fn ends_in_semicolon(parser: &Parser<'_>) -> bool
     ensures { result ≡ passes ends_in_semicolon parser.now }
 {
     parser.at(Use)
+        || parser.at(Ghost)
         || parser.at(TypeKeyword)
         || parser.at(Static)
         || (parser.at(Const) && (parser.second_is(Identifier) || parser.second_is(Underscore)))
