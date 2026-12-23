@@ -6,6 +6,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod Answers {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌+◌
 from Rattle.core.specs.Lemmas.Traits.Clone use append-clones
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same, same_elements
 use Rattle.std.crate.needs {𝓁} as needs
 from Rattle.std.crate.proofs.Collections.Deque.Elements use
     determines, on_positions, on_rings, positions
@@ -51,6 +52,11 @@ pub collections-vec_deque-impl-VecDeque-T-push_back-returns :
 collections-vec_deque-impl-VecDeque-T-push_back-returns _ known =
     known.end-self ∙ (determines _ _ _ _ (grind on_rings) λ i below. grind on_rings)
 
+pub collections-vec_deque-impl-VecDeque-T-push_back_mut-returns-clause-writes_back :
+    needs.collections-vec_deque-impl-VecDeque-T-push_back_mut-returns-clause-writes_back-goal
+collections-vec_deque-impl-VecDeque-T-push_back_mut-returns-clause-writes_back _ known =
+    same_elements _ _ λ i. grind (on_rings, at_set_same, at_set_other)
+
 pub collections-vec_deque-impl-VecDeque-T-push_front-returns :
     needs.collections-vec_deque-impl-VecDeque-T-push_front-returns-goal
 collections-vec_deque-impl-VecDeque-T-push_front-returns _ known =
@@ -76,6 +82,11 @@ pub collections-vec_deque-editing-impl-VecDeque-T-insert-returns :
     needs.collections-vec_deque-editing-impl-VecDeque-T-insert-returns-goal
 collections-vec_deque-editing-impl-VecDeque-T-insert-returns _ known =
     known.end-self ∙ (determines _ _ _ _ (grind on_rings) λ i below. grind on_rings)
+
+pub collections-vec_deque-editing-impl-VecDeque-T-insert_mut-returns-clause-writes_back :
+    needs.collections-vec_deque-editing-impl-VecDeque-T-insert_mut-returns-clause-writes_back-goal
+collections-vec_deque-editing-impl-VecDeque-T-insert_mut-returns-clause-writes_back _ known =
+    same_elements _ _ λ i. grind (by_index, at_set_same, at_set_other)
 
 pub collections-vec_deque-editing-impl-VecDeque-T-remove-returns-clause-rest :
     needs.collections-vec_deque-editing-impl-VecDeque-T-remove-returns-clause-rest-goal

@@ -36,6 +36,11 @@ pub collections-linked_list-impl-LinkedList-T-push_back-returns :
 collections-linked_list-impl-LinkedList-T-push_back-returns _ known =
     same_lists (grind on_nodes) λ i below. grind on_nodes
 
+pub collections-linked_list-impl-LinkedList-T-push_back_mut-returns-clause-writes_back :
+    needs.collections-linked_list-impl-LinkedList-T-push_back_mut-returns-clause-writes_back-goal
+collections-linked_list-impl-LinkedList-T-push_back_mut-returns-clause-writes_back _ known =
+    same_lists (grind on_nodes) λ i below. grind on_nodes
+
 pub collections-linked_list-impl-LinkedList-T-2-pop_front-returns-clause-rest :
     needs.collections-linked_list-impl-LinkedList-T-2-pop_front-returns-clause-rest-goal
 collections-linked_list-impl-LinkedList-T-2-pop_front-returns-clause-rest _ known =

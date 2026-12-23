@@ -138,6 +138,14 @@ impl<T> LinkedList<T> {
         tie(&mut self.nodes, 1, node, links.next);
     }
 
+    pub fn push_front_mut(&mut self, value: T) -> &mut T
+        ensures value { result.old ≡ value }
+        ensures writes_back { self.new ≡ result.new ∷ self.old }
+    {
+        self.push_front(value);
+        value_mut(&mut self.nodes, 0, self.ends.next)
+    }
+
     pub fn push_back(&mut self, value: T)
         ensures { self.new ≡ self.old ++ [ value ] }
     {
@@ -150,6 +158,14 @@ impl<T> LinkedList<T> {
             return;
         }
         tie(&mut self.nodes, len, links.previous, node);
+    }
+
+    pub fn push_back_mut(&mut self, value: T) -> &mut T
+        ensures value { result.old ≡ value }
+        ensures writes_back { self.new ≡ self.old ++ [ result.new ] }
+    {
+        self.push_back(value);
+        value_mut(&mut self.nodes, self.len - 1, self.ends.previous)
     }
 
     pub fn pop_back(&mut self) -> Option<T>
