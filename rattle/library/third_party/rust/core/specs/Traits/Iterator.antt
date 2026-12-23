@@ -567,6 +567,15 @@ mod _ {ℓ} {S A : Type 0} (steps : Steps {ℓ} S A) where
       × (after.peeked ≡ some ahead)
       × ((ahead ≡ none) ⊎ ((x : A) × (ahead ≡ some x) × Gives x false))
 
+  -- It gives what is made of the item ahead, or else keeps an item in its place.
+  abbrev pub MapsIf :
+      {B : Type 0} → (Takes : A → B → Type ℓ) (Keeps : A → A → Type ℓ) → Steps {ℓ} (Peeking S A) B
+  MapsIf Takes _ before (some y) after = (x : A) × Peeks before (some x) after × Takes x y
+  MapsIf _ Keeps before none after =
+      (IsAhead before none after.source × (after.peeked ≡ some none))
+      ⊎ ((x : A) × (kept : A) × IsAhead before (some x) after.source
+        × (after.peeked ≡ some (some kept)) × Keeps x kept)
+
 abbrev pub HasPeekedLen :
     ⦃this_target : ThisTarget⦄ {S A : Type 0} (has_len : S → ℕ → Type 0) → Peeking S A → ℕ → Type 0
 HasPeekedLen has_len it len = elim it.peeked [
