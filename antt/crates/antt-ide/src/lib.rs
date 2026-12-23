@@ -442,6 +442,11 @@ pub struct Caught {
 
 /// A language front end, as the server sees it.
 pub trait FrontEnd {
+    /// Calls `work` with each number below `count`, once, on several threads at a time, each with a front end that answers as this one does. It returns when all
+    /// the calls have. `false`: this front end works on one thread only, or cannot start another, and has called nothing.
+    fn side_by_side(&self, _count: usize, _work: &(dyn Fn(&dyn FrontEnd, usize) + Sync)) -> bool {
+        false
+    }
     /// A short name for logs (`"core"`, `"surface"`).
     fn name(&self) -> &str;
     /// Whether this front end reads this file. The convention is by path alone: `.antt` for the

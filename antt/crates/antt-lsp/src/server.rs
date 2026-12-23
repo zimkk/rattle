@@ -620,6 +620,49 @@ impl<'f> Server<'f> {
         Ok(files)
     }
 
+    /// What a search for `names` needs of each of `files`, a path and a text, in their order. The last one is read on this thread, by the front end that holds
+    /// what it made, and the others side by side if the front end can. `None`: no front end reads the file.
+    fn read(
+        &self,
+        files: &[(String, std::borrow::Cow<'_, str>)],
+        names: &Names,
+    ) -> Vec<Option<Read>> {
+        let front_end = |at: usize| {
+            let (path, text) = &files[at];
+            self.front_ends.iter().position(|f| f.handles(path, text))
+        };
+        let mut all: Vec<Option<Read>> = files.iter().map(|_| None).collect();
+        let Some(last) = files.len().checked_sub(1) else {
+            return all;
+        };
+        for (which, f) in self.front_ends.iter().enumerate() {
+            let mut its = Vec::from_iter((0..last).filter(|at| front_end(*at) == Some(which)));
+            // (the longest first, so that none of them is begun when the others are over)
+            its.sort_by_key(|at| std::cmp::Reverse(files[*at].1.len()));
+            let done = std::sync::Mutex::new(Vec::new());
+            let one = |f: &dyn FrontEnd, n: usize| {
+                let (path, text) = &files[its[n]];
+                let read = Read::by(f, (path, text), names);
+                let mut done = done
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                done.push((its[n], read));
+            };
+            if !f.side_by_side(its.len(), &one) {
+                (0..its.len()).for_each(|n| one(*f, n));
+            }
+            for (at, read) in done
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            {
+                all[at] = Some(read);
+            }
+        }
+        let (path, text) = &files[last];
+        all[last] = front_end(last).map(|f| Read::by(self.front_ends[f], (path, text), names));
+        all
+    }
+
     /// The search of [`Server::references`]: hands each file that it analyzes to `take`. `None`: no name stands at the request's place.
     fn search(
         &mut self,
@@ -675,29 +718,30 @@ impl<'f> Server<'f> {
         loop {
             let known = names.0.len();
             let mut left = Vec::new();
+            let mut now = Vec::new();
             for path in std::mem::take(&mut files) {
                 let Some(text) = texts.current(&path) else {
                     continue;
                 };
-                if path != own_path && !names.are_in(&text) {
-                    left.push(path);
-                    continue;
+                match path == own_path || names.are_in(&text) {
+                    true => now.push((path, text)),
+                    false => left.push(path),
                 }
-                let Some(f) = self.front_ends.iter().find(|f| f.handles(&path, &text)) else {
+            }
+            for ((path, text), read) in now.iter().zip(self.read(&now, &names)) {
+                let Some(read) = read else {
                     continue;
                 };
-                let analysis = searched(*f, (&path, &text), &names);
                 let mut uses = Vec::new();
-                for t in analysis.tokens() {
-                    let here = analysis.definition(t.span.start);
+                for (t, here) in &read.tokens {
                     let declares = here.contains(&DefSite::ThisFile(t.span));
                     let is_sure = here.len() == 1;
-                    let mut places = here.into_iter().map(|it| texts.place(&path, &text, it));
+                    let mut places = (here.iter()).map(|it| texts.place(path, text, it.clone()));
                     if !places.any(|it| wanted.contains(&it)) {
                         continue;
                     }
                     if t.kind != TokenKind::OperatorPart {
-                        names.add(text_at(&text, t.span));
+                        names.add(text_at(text, t.span));
                     }
                     uses.push(Use {
                         at: t.span,
@@ -706,10 +750,10 @@ impl<'f> Server<'f> {
                     });
                 }
                 take(&SearchedFile {
-                    uri: &texts.uri(&path),
-                    path: &path,
-                    text: &text,
-                    analysis: analysis.as_ref(),
+                    uri: &texts.uri(path),
+                    path,
+                    text,
+                    read: &read,
                     uses,
                     is_unsaved,
                 })?;
@@ -877,8 +921,10 @@ impl<'f> Server<'f> {
                     .filter(|it| around.span.contains(it.name_span.start));
                 inside.for_each(|it| of.add(Some(&it.name)));
             }
-            let label = (old_names.places_in(&doc.text, analysis).into_iter())
-                .find(|at| is_label(&doc.text, (*at, old), &of));
+            let label = (old_names
+                .places_in(&doc.text, &analysis.tokens())
+                .into_iter())
+            .find(|at| is_label(&doc.text, (*at, old), &of));
             let mut found = label.map(|at| (own_path.clone(), doc.text.clone(), at));
             let mut texts = Texts::of(&self.docs);
             for path in self.files_naming(&own_path, std::slice::from_ref(&what.site))? {
@@ -917,13 +963,14 @@ impl<'f> Server<'f> {
                 return Err(failed(format!("the declaration of `{old}` was edited since {} was saved, and other files are read by what is saved: save it first", file.path)));
             }
             let matters = |at: &u32| region.is_none_or(|it| it.contains(*at));
-            let tokens = file.analysis.tokens();
+            let tokens = Vec::from_iter(file.read.tokens.iter().map(|(t, _)| *t));
             let mut before_a_part: Vec<u32> = Vec::new();
-            for at in old_names.places_in(file.text, file.analysis) {
+            for at in old_names.places_in(file.text, &tokens) {
                 if !matters(&at) {
                     continue;
                 }
-                let sites = file.analysis.definition(at);
+                let mut written = file.read.written.iter();
+                let sites = written.find(|it| it.0 == at).map_or(&[][..], |it| &it.1);
                 // (such as a use in a declaration that has an error)
                 if sites.is_empty() {
                     return Err(failed(format!("antt cannot tell what `{old}` at {} means, so it renames nothing", place(at))));
@@ -951,7 +998,7 @@ impl<'f> Server<'f> {
             if file.uses.is_empty() && before_a_part.is_empty() {
                 return Ok(());
             }
-            let taken = new_names.places_in(file.text, file.analysis).into_iter().find(matters);
+            let taken = new_names.places_in(file.text, &tokens).into_iter().find(matters);
             if let Some(at) = taken {
                 return Err(failed(format!("`{new}` is already written at {}, so the two could be mixed up", place(at))));
             }
@@ -1399,7 +1446,7 @@ struct SearchedFile<'f> {
     uri: &'f str,
     path: &'f str,
     text: &'f str,
-    analysis: &'f dyn Analysis,
+    read: &'f Read,
     uses: Vec<Use>,
     /// whether the name is declared in what was edited since a save, so that a use in another file is not found
     is_unsaved: bool,
@@ -1436,8 +1483,8 @@ impl Names {
     fn has(&self, name: &str) -> bool {
         self.0.iter().any(|it| it == Names::part(name))
     }
-    /// Where `text` writes one of the names as a whole word, outside comments and quoted texts. (Not by the tokens of `analysis`: a word that leads nowhere has none.)
-    fn places_in(&self, text: &str, analysis: &dyn Analysis) -> Vec<u32> {
+    /// Where `text` writes one of the names as a whole word, outside comments and quoted texts. (A word that leads nowhere is not among `tokens`, the text's.)
+    fn places_in(&self, text: &str, tokens: &[antt_ide::Token]) -> Vec<u32> {
         let parts = |c: char| c.is_whitespace() || "(){}⦃⦄.;,@\"«»".contains(c);
         let whole = |at: usize, name: &str| {
             text[..at].chars().next_back().is_none_or(parts)
@@ -1445,8 +1492,7 @@ impl Names {
         };
         let is_quiet =
             |t: &antt_ide::Token| matches!(t.kind, TokenKind::Comment | TokenKind::String);
-        let mut quiet = analysis.tokens();
-        quiet.retain(is_quiet);
+        let mut quiet = Vec::from_iter(tokens.iter().filter(|t| is_quiet(t)));
         quiet.sort_by_key(|t| t.span.start);
         let is_read = |at: &u32| {
             let next = quiet.partition_point(|t| t.span.start <= *at);
@@ -1468,13 +1514,35 @@ impl Names {
 /// near one place; where it does not (a field's use, a constructor that several data types have), the whole file is analyzed.
 fn searched(f: &dyn FrontEnd, (path, text): (&str, &str), names: &Names) -> Box<dyn Analysis> {
     let near = analyzed(f, (path, text), (0, false), None);
-    let unsaid = (names.places_in(text, near.as_ref()).into_iter())
+    let unsaid = (names.places_in(text, &near.tokens()).into_iter())
         .any(|at| !near.answers_at(at) && near.definition(at).len() != 1);
     if !unsaid {
         return near;
     }
     let whole = std::panic::AssertUnwindSafe(|| f.analyze(path, text));
     std::panic::catch_unwind(whole).unwrap_or(near)
+}
+
+/// What a search needs of a file's analysis, as data that one thread can hand to another.
+struct Read {
+    /// each with where it leads
+    tokens: Vec<(antt_ide::Token, Vec<DefSite>)>,
+    /// each place where one of the names is written ([`Names::places_in`]), with where it leads
+    written: Vec<(u32, Vec<DefSite>)>,
+}
+
+impl Read {
+    fn by(f: &dyn FrontEnd, (path, text): (&str, &str), names: &Names) -> Read {
+        let analysis = searched(f, (path, text), names);
+        let tokens = analysis.tokens();
+        let written = (names.places_in(text, &tokens).into_iter())
+            .map(|at| (at, analysis.definition(at)))
+            .collect();
+        let tokens = (tokens.into_iter())
+            .map(|t| (t, analysis.definition(t.span.start)))
+            .collect();
+        Read { tokens, written }
+    }
 }
 
 /// A binding site, the same from whichever file a search comes to it.

@@ -417,7 +417,41 @@ fn in_the_hole(text: &str, hole: Span) -> &str {
 /// The one file of an editor analysis.
 const FILE: FileId = FileId(0);
 
+/// The most threads of [`FrontEnd::side_by_side`]: each holds a session, with its memory.
+const SIDE_BY_SIDE: usize = 8;
+
 impl FrontEnd for Surface {
+    /// (What a host gave this front end is for the host's own thread.)
+    fn side_by_side(&self, count: usize, work: &(dyn Fn(&dyn FrontEnd, usize) + Sync)) -> bool {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = threads.min(SIDE_BY_SIDE).min(count);
+        if threads < 2 || self.resolver.is_some() || self.enablers.is_some() || self.keeps {
+            return false;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (next, options) = (&next, &self.options);
+        let one = move || {
+            let mut options = options.clone();
+            options.limits.stack =
+                antt_terms::StackBudget::at_thread_entry(antt_terms::STACK_BYTES);
+            let surface = Surface::under(options);
+            loop {
+                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if at >= count {
+                    break;
+                }
+                work(&surface, at);
+            }
+        };
+        std::thread::scope(|scope| {
+            let start = |_: &usize| {
+                let thread = std::thread::Builder::new().stack_size(antt_terms::STACK_BYTES);
+                // (there may be no room for one more stack: those that did start do all of it)
+                thread.spawn_scoped(scope, one).is_ok()
+            };
+            (0..threads).filter(start).count() > 0
+        })
+    }
     fn name(&self) -> &str {
         "surface"
     }

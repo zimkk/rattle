@@ -4088,6 +4088,36 @@ fn names_to_write_are_those_in_scope() {
     }
 }
 
+/// The front ends of several threads: each number is given once, and each answers as the first one does.
+#[test]
+fn front_ends_side_by_side_answer_as_one_does() {
+    use std::sync::Mutex;
+    let text = |n: usize| format!("{SRC}\nabbrev last{n} : ℕ\nlast{n} = double zero\n");
+    fn told(f: &dyn FrontEnd, text: &str) -> (Vec<antt_ide::Token>, Vec<Vec<DefSite>>, usize) {
+        let a = f.analyze(&super::scratch_path().display().to_string(), text);
+        let tokens = a.tokens();
+        let sites = tokens.iter().map(|t| a.definition(t.span.start)).collect();
+        (tokens, sites, a.diagnostics().len())
+    }
+    let done = Mutex::new(Vec::new());
+    let one = |f: &dyn FrontEnd, n: usize| {
+        let it = told(f, &text(n));
+        done.lock().unwrap().push((n, it));
+    };
+    let could = surface().side_by_side(20, &one);
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|it| it.0);
+    // (a machine with one processor has no other thread to offer)
+    assert!(done.iter().map(|it| it.0).eq(0..if could { 20 } else { 0 }));
+    for (n, it) in done {
+        let text = text(n);
+        assert_eq!(
+            it,
+            super::with_large_stack(move |_| told(&surface(), &text))
+        );
+    }
+}
+
 /// On a line that lists names of a module those are offered, and not the file's own: all that are `pub`, and nothing that stands inside one of them.
 #[test]
 fn a_list_of_names_is_completed_from_its_module() {
