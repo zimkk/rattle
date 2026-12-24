@@ -1,0 +1,122 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use std::fmt::{self, Debug, Display, Formatter};
+
+/// How a program ended, as Linux's `wait` tells it.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExitStatus(i32);
+
+/// What only Unix knows of a status.
+pub trait ExitStatusExt {
+    fn from_raw(raw: i32) -> Self;
+
+    /// The signal that ended it, if one did.
+    fn signal(&self) -> Option<i32>;
+
+    fn core_dumped(&self) -> bool;
+
+    fn into_raw(self) -> i32;
+}
+
+impl ExitStatus {
+    pub(crate) fn new(raw: i32) -> ExitStatus {
+        ExitStatus(raw)
+    }
+
+    pub fn success(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// What it passed to `exit`, or `None` if a signal ended it.
+    pub fn code(&self) -> Option<i32> {
+        if self.0 & 0x7f == 0 {
+            Some(self.0 >> 8 & 0xff)
+        } else {
+            None
+        }
+    }
+}
+
+impl ExitStatusExt for ExitStatus {
+    fn from_raw(raw: i32) -> ExitStatus {
+        ExitStatus(raw)
+    }
+
+    fn signal(&self) -> Option<i32> {
+        let signal = self.0 & 0x7f;
+        if signal != 0 && signal != 0x7f {
+            Some(signal)
+        } else {
+            None
+        }
+    }
+
+    fn core_dumped(&self) -> bool {
+        self.signal().is_some() && self.0 & 0x80 != 0
+    }
+
+    fn into_raw(self) -> i32 {
+        self.0
+    }
+}
+
+impl Debug for ExitStatus {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "ExitStatus(unix_wait_status({}))", self.0)
+    }
+}
+
+impl Display for ExitStatus {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if let Some(code) = self.code() {
+            return write!(f, "exit status: {code}");
+        }
+        let Some(signal) = self.signal() else {
+            return write!(f, "unrecognised wait status: {} {:#x}", self.0, self.0);
+        };
+        write!(f, "signal: {signal}{}", name_of(signal))?;
+        if self.core_dumped() {
+            f.write_str(" (core dumped)")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn name_of(signal: i32) -> &'static str {
+    match signal {
+        1 => " (SIGHUP)",
+        2 => " (SIGINT)",
+        3 => " (SIGQUIT)",
+        4 => " (SIGILL)",
+        5 => " (SIGTRAP)",
+        6 => " (SIGABRT)",
+        7 => " (SIGBUS)",
+        8 => " (SIGFPE)",
+        9 => " (SIGKILL)",
+        10 => " (SIGUSR1)",
+        11 => " (SIGSEGV)",
+        12 => " (SIGUSR2)",
+        13 => " (SIGPIPE)",
+        14 => " (SIGALRM)",
+        15 => " (SIGTERM)",
+        16 => " (SIGSTKFLT)",
+        17 => " (SIGCHLD)",
+        18 => " (SIGCONT)",
+        19 => " (SIGSTOP)",
+        20 => " (SIGTSTP)",
+        21 => " (SIGTTIN)",
+        22 => " (SIGTTOU)",
+        23 => " (SIGURG)",
+        24 => " (SIGXCPU)",
+        25 => " (SIGXFSZ)",
+        26 => " (SIGVTALRM)",
+        27 => " (SIGPROF)",
+        28 => " (SIGWINCH)",
+        29 => " (SIGIO)",
+        30 => " (SIGPWR)",
+        31 => " (SIGSYS)",
+        _ => "",
+    }
+}

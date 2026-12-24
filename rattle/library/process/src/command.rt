@@ -1,0 +1,127 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::child::{Child, Output};
+use crate::host;
+use crate::status::ExitStatus;
+use crate::stdio::Stdio;
+use std::ffi::AsOsStr;
+use std::fmt::{self, Debug, Formatter};
+use std::io::Result;
+
+/// A program to start, and how. It can be started more than once.
+#[derive(Drop)]
+pub struct Command(host::Command);
+
+impl Command {
+    /// A name without a `/` is looked up in the child's `PATH`.
+    pub fn new<S: AsOsStr + Drop>(program: S) -> Command {
+        Command(host::command(program.as_ref().as_encoded_bytes()))
+    }
+
+    /// Adds one argument, which no shell sees.
+    pub fn arg<S: AsOsStr + Drop>(&mut self, value: S) -> &mut Command {
+        host::arg(&mut self.0, value.as_ref().as_encoded_bytes());
+        self
+    }
+
+    pub fn args<I, S>(&mut self, values: I) -> &mut Command
+    where
+        I: IntoIterator<Item = S>,
+        I::IntoIter: Drop,
+        S: AsOsStr + Drop,
+    {
+        for value in values {
+            host::arg(&mut self.0, value.as_ref().as_encoded_bytes());
+        }
+        self
+    }
+
+    pub fn env<K: AsOsStr + Drop, V: AsOsStr + Drop>(&mut self, name: K, value: V) -> &mut Command {
+        host::env(
+            &mut self.0,
+            name.as_ref().as_encoded_bytes(),
+            value.as_ref().as_encoded_bytes(),
+        );
+        self
+    }
+
+    pub fn envs<I, K, V>(&mut self, variables: I) -> &mut Command
+    where
+        I: IntoIterator<Item = (K, V)>,
+        I::IntoIter: Drop,
+        K: AsOsStr + Drop,
+        V: AsOsStr + Drop,
+    {
+        for (name, value) in variables {
+            host::env(
+                &mut self.0,
+                name.as_ref().as_encoded_bytes(),
+                value.as_ref().as_encoded_bytes(),
+            );
+        }
+        self
+    }
+
+    pub fn env_remove<K: AsOsStr + Drop>(&mut self, name: K) -> &mut Command {
+        host::env_remove(&mut self.0, name.as_ref().as_encoded_bytes());
+        self
+    }
+
+    pub fn env_clear(&mut self) -> &mut Command {
+        host::env_clear(&mut self.0);
+        self
+    }
+
+    pub fn current_dir<P: AsOsStr + Drop>(&mut self, folder: P) -> &mut Command {
+        host::current_dir(&mut self.0, folder.as_ref().as_encoded_bytes());
+        self
+    }
+
+    #[unconfined]
+    pub fn stdin<T: Into<Stdio>>(&mut self, from: T) -> &mut Command {
+        self.redirect(0, from.into())
+    }
+
+    #[unconfined]
+    pub fn stdout<T: Into<Stdio>>(&mut self, to: T) -> &mut Command {
+        self.redirect(1, to.into())
+    }
+
+    #[unconfined]
+    pub fn stderr<T: Into<Stdio>>(&mut self, to: T) -> &mut Command {
+        self.redirect(2, to.into())
+    }
+
+    #[unconfined]
+    fn redirect(&mut self, stream: usize, to: Stdio) -> &mut Command {
+        let (kind, descriptor) = to.into_parts();
+        host::redirect(&mut self.0, stream, kind, descriptor);
+        self
+    }
+
+    /// Starts it, with this program's standard streams where none were chosen.
+    #[unconfined]
+    pub fn spawn(&mut self) -> Result<Child> {
+        Child::new(host::start(&mut self.0, false))
+    }
+
+    /// Runs it to its end.
+    #[unconfined]
+    pub fn status(&mut self) -> Result<ExitStatus> {
+        self.spawn()?.wait()
+    }
+
+    /// Runs it to its end, and collects what it writes. It reads nothing, unless `stdin` was called.
+    #[unconfined]
+    pub fn output(&mut self) -> Result<Output> {
+        Child::new(host::start(&mut self.0, true))?.wait_with_output()
+    }
+}
+
+/// The program and its arguments, as Rust shows them.
+impl Debug for Command {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(host::as_str(&host::shown(&self.0)))
+    }
+}
