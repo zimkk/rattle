@@ -42,6 +42,8 @@ pub struct Checked {
     pub(crate) promises: Vec<Promise>,
     /// The locations that its panics print. A one-shot build records none.
     pub(crate) printed: Vec<Printed>,
+    /// The values that its statements drop and may be meant to be used.
+    pub(crate) unused: Vec<Failure>,
     ghost has_functions: { All (λ it. it.functions.end ≤ length unit.functions) parts },
     ghost has_declarations: {
         All (λ it. it.declarations.end ≤ length unit.declarations) parts
@@ -148,6 +150,12 @@ impl Checked {
     pub fn is_same(&self, other: &Checked) -> bool {
         self.failures.is_empty()
             && other.failures.is_empty()
+            && self.unused.len() == other.unused.len()
+            && self
+                .unused
+                .iter()
+                .zip(other.unused.iter())
+                .all(|(a, b)| a.is_same_unused(b))
             && self.unit.is_same(&other.unit)
             && self.parts == other.parts
             && self.reads == other.reads
@@ -186,6 +194,8 @@ pub struct Gathering {
     callees: Vec<ItemId>,
     holders: Vec<Holder>,
     promises: Vec<Promise>,
+    /// Those of the items' bodies, inner ones first.
+    expansions: Vec<(ItemId, Arc<ExpandedBody>)>,
 }
 
 /// It is passed along by value at each step of an item, so it is boxed.
@@ -209,6 +219,7 @@ impl Gathering {
             callees: Vec::new(),
             holders: Vec::new(),
             promises: Vec::new(),
+            expansions: Vec::new(),
         })
     }
 
@@ -234,6 +245,7 @@ impl Gathering {
         {
             last.bodies.push(body.clone());
         }
+        self.expansions.push((item, body.clone()));
     }
 
     pub fn add_promises(&mut self, items: &Items, item: &Item) {
@@ -308,7 +320,12 @@ impl Gathering {
         lowered
     }
 
-    pub fn finish(self: Box<Self>, claims: Vec<Claim>, printed: Vec<Printed>) -> Checked {
+    pub fn finish(
+        self: Box<Self>,
+        claims: Vec<Claim>,
+        printed: Vec<Printed>,
+        mut unused: Vec<Failure>,
+    ) -> Checked {
         let Gathering {
             lowered,
             failures,
@@ -318,8 +335,16 @@ impl Gathering {
             mut callees,
             holders,
             promises,
+            expansions,
             ..
         } = Box::into_inner(self);
+        for found in unused.iter_mut() {
+            for (item, body) in &expansions {
+                if *item == found.item {
+                    found.bodies.push(body.clone());
+                }
+            }
+        }
         add_callees(&lowered, &mut callees);
         callees.sort_unstable();
         callees.dedup();
@@ -346,6 +371,7 @@ impl Gathering {
             holders,
             promises,
             printed,
+            unused,
         }
     }
 }

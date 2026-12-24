@@ -9,8 +9,8 @@ use Rattle.goal_lemmas.specs.Loops as loops
 from std.List use ◌∷◌
 from std.Path use ◌≡◌
 
-pub render-error-loop-module-preserved : goal.render-error-loop-module-preserved-goal
-render-error-loop-module-preserved known =
+pub render-shown-loop-module-preserved : goal.render-shown-loop-module-preserved-goal
+render-shown-loop-module-preserved known =
     let module-loop = known.loop-module.invariant in
     let module-steps : known.loop-module.module-iterator ≡ known.in-Some.field-0.now
           ∷ known.borrow-next.new =

@@ -1,0 +1,15 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "warnings_test")
+
+warnings_test(
+    name = "unused_test",
+    size = "small",
+    src = "unused.rs",
+    expected = "unused.stderr",
+    deps = [
+        "//library/core",
+        "//library/std",
+    ],
+)

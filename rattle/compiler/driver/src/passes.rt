@@ -19,6 +19,7 @@ mod revealing;
 mod stages;
 mod statics;
 mod typing;
+mod unused;
 
 ghost { from Rattle.typeck.specs.Closed use CanSolve, IsFinished };
 ghost { from Rattle.types.specs.Closure.Closed use IsClosed, Knows, KnowsOwner };
@@ -416,6 +417,13 @@ fn locate_operations(
         let (tree, printed) = (scratch.typeck.tree(), &mut scratch.printed);
         let all = of_operations(scope, own, tree, records_reads, printed);
         scratch.elaborate.set_locations(all);
+        unused::note(
+            scope,
+            scratch.inference.proved(),
+            tree,
+            own,
+            &mut scratch.unused,
+        );
     }
 }
 

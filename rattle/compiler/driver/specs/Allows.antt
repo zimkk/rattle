@@ -69,6 +69,7 @@ allowances = [
   ("error::LackingField::impl-Drop::drop", fallible_allocations),
   ("error::Rule::impl-Clone::clone", no_more),
   ("error::Stop::impl-Drop::drop", fallible_allocations),
+  ("error::Unused::impl-Drop::drop", fallible_allocations),
   ("evaluate::Pending::impl-Drop::drop", fallible_allocations),
   ("evaluate::Target::impl-Clone::clone", no_more),
   ("front::lower_ahead", unrestricted),

@@ -8,7 +8,7 @@ use crate::bodies::read_own;
 use base::ItemId;
 use cli::arguments::Level;
 use cli::exports::Export;
-use cli::{messages, render, stored};
+use cli::{disk, messages, render, stored};
 use driver::{Diagnostic, Loaded, Scratches, Session};
 use engine::Mode;
 use files::Disk;
@@ -322,13 +322,17 @@ fn read_code(
 }
 
 #[never_panics]
+#[unconfined]
 fn compile(session: &mut Session, level: Level, pool: &Pool) -> Result<Compiled, String> {
     if let Level::Baseline = level {
         let outcome = session.object(pool);
-        return Ok(Compiled::Code(worded(session, outcome)?));
+        let object = worded(session, outcome)?;
+        disk::warn(session)?;
+        return Ok(Compiled::Code(object));
     }
     let outcome = session.bodies_in_program(pool);
     let (bodies, wanted) = worded(session, outcome)?;
+    disk::warn(session)?;
     Ok(Compiled::ToOptimize(bodies, wanted))
 }
 

@@ -5,7 +5,7 @@
 
 use super::refused;
 use base::Name;
-use driver::{Error, Stop};
+use driver::{Error, Stop, Unused};
 use limits::Limit;
 use syntax::{Feature, TokenKind};
 
@@ -107,6 +107,7 @@ pub fn compile_error(error: &Error) -> String {
             "this lang item has to be declared as `{}`, and not as `{}`",
             it.expected, it.found
         ),
+        Error::Unused(unused) => unused_value(unused),
         Error::FamilyInLangItem => String::from("a lang item can't have a generic associated type"),
         Error::Refused(refusal) => format!("this can't be compiled: {}", refused(*refusal)),
         Error::UnsupportedTarget(target) =>
@@ -120,6 +121,31 @@ pub fn compile_error(error: &Error) -> String {
         ),
         Error::Internal(rule) =>
             format!("this couldn't be checked, which is a bug in the compiler: it broke its rule `{rule:?}`"),
+    }
+}
+
+fn unused_value(unused: &Unused) -> String {
+    match unused {
+        Unused::Result => String::from("unused `Result` that must be used"),
+        Unused::Future => String::from(
+            "unused future that must be used; it does nothing until it is awaited",
+        ),
+        Unused::Operation(kind) => format!("unused {kind} that must be used"),
+        Unused::Marked {
+            name,
+            is_returned,
+            reason,
+            ..
+        } => {
+            let path = name.as_str();
+            let last = path.rsplit_once("::").map_or(path, |it| it.1);
+            let about = if *is_returned { "return value of " } else { "" };
+            let reason = match reason {
+                Some(text) => format!(": {text}"),
+                None => String::new(),
+            };
+            format!("unused {about}`{last}` that must be used{reason}")
+        }
     }
 }
 
