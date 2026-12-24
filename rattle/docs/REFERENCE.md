@@ -43,7 +43,7 @@ A build proves a crate afresh after any edit. While you work on a large one, `ba
 
 A crate's root may list the targets that it supports, as in `#![targets("x86_64-linux")]`, and each of its dependencies has to support those too. That is the only target so far. Without the line a crate still builds for it, but its goals have to hold for a 32-bit `usize` too.
 
-A constant or a static that calls the library, such as `AtomicUsize::new(0)` or `size_of`, needs `const_eval = True` in its crate's rule. So does a `thread_local!`.
+A constant or a static that calls the library, such as `AtomicUsize::new(0)` or `size_of`, needs `const_eval = True` in its crate's rule. So do a `static mut` and a `thread_local!`.
 
 A program starts at `main`, which may also return its exit status as a `u8`. The build fails unless the proofs check. A rule with `proved = False` skips them, and those of the crates below it. Then nothing is guaranteed, even of safe code, and a proved crate can't depend on it.
 
@@ -481,6 +481,7 @@ Code that is generic in the count needs `LaneCount<N>: SupportedLaneCount`. Code
 - Calling an `F: Fn(u8)` has a goal for that closure's `requires`, unless `F: Unconditional`.
 - A written `PartialEq` or `Ord` states its function in `specs/Impls.antt`, and proves its laws in `proofs/Impls.antt`.
 - `unsafe` marks where the borrow checker isn't enough and safety is shown in the logic, as in a `Drop` impl with `#[may_dangle]`.
+- A `static mut` is a static that holds an `UnsafeCell`, so its type needn't be `Sync`. Each use follows a raw pointer, and needs `unsafe`, unless it only takes the address, as in `&raw mut COUNT`. A proved crate describes the static in `proofs/Invariants.antt`, and proves each use by hand.
 - A function assumes that the borrows in each of its type arguments last through the call. One that marks a type parameter `#[may_dangle]`, or whose impl does, doesn't assume it of that one. So it can pass that type only for parameters that are marked too. It can't call a function pointer or a `dyn` that mentions that type. It may call the methods of a bound that mentions it, except in a `drop`, which may only drop it. A destructor's callers may still have to keep `T` alive if a bound with an associated type names it, as `V: Visit<Item = T>` does.
 - A type holds the impl of each of its bounds that has an associated type, and two routes to one impl can make two types. So `struct Map<R: Region>(R::Place)` may not pass through a `dyn Survey<R>`, a trait whose bounds name each other, or a second subtrait of `Region`. In the first two, nor may an associated type itself. Make each associated type a parameter, as in `struct Map<Place>(Place)` and `trait Survey<R: Region<Place = Place>, Place>`.
 - A contract ignores the `where Self: 'a` of an associated type with a bound, such as `type Edges<'a>: Iterator`, if its trait has a method that takes a closure over that type. So generic code may get no proof when it passes such an impl at its own parameter `W`. Write `W: 'static`.
@@ -517,7 +518,7 @@ The READMEs of [`core`](../library/core/README.md) and [`std`](../library/std/RE
 
 ## What is missing
 
-- **Some of the language.** There is no `static mut`, `union`, `repr(packed)`, `repr(C)` or 128-bit `repr` on an enum, `asm!`, `core::arch` or `include_bytes!`, and no procedural macro, build script or package manager. `GlobalAlloc`, `read_volatile`, `#[link]`, `extern "system"` and statics in `extern` blocks are refused too.
+- **Some of the language.** There is no `union`, `repr(packed)`, `repr(C)` or 128-bit `repr` on an enum, `asm!`, `core::arch` or `include_bytes!`, and no procedural macro, build script or package manager. `GlobalAlloc`, `read_volatile`, `#[link]`, `extern "system"` and statics in `extern` blocks are refused too.
 - **A full standard library.** It has most of the usual types, but lacks their rarer methods, and can't start a process. `Vec` and `Box` take an allocator, but `String`, the maps, `VecDeque`, `Rc` and `Arc` don't. `os::linux` has only some system calls, and not `mmap`, `mprotect`, `sigaltstack` or `io_uring`.
 - **Contracts for most of that library.** It is proved safe, but for a few modules that its READMEs name. Nothing yet says what some iterators yield, or what the collections' rarer methods do. So you can't prove a claim that depends on those.
 - **Proofs of foreign code.** A program that calls [a foreign function](../compiler/backend/abi/ffi/README.md#with-a-verdict) takes its contract as an axiom, and no theorem covers its executable. One that foreign code calls needs `proved = False`.

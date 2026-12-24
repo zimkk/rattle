@@ -171,7 +171,30 @@ impl<'src> Checker<'src> {
         if matches!(kind, ExprKind::Const(..)) {
             self.cx.keep_constant(expr);
         }
-        expr
+        match self.content_of_mutable(item.kind(), ty) {
+            Some(content) => self.mutable_static(span, expr, content),
+            None => expr,
+        }
+    }
+
+    /// What is in a `static mut`'s cell, as `UnsafeCell::get` finds it. Only its address is safe to take.
+    fn mutable_static(&mut self, span: Span, cell: Expr, content: Ty) -> Expr
+        requires { HasExpr self.old.cx cell × HasTy self.old.cx content }
+        ensures { Builds self.old.cx self.new.cx result }
+    {
+        if self.safe_static != Some(span) {
+            self.require_unsafe(span);
+        }
+        let cell_ty = self.cx.ty(cell);
+        let to_cell = self
+            .cx
+            .make(Head::Pointer { is_mutable: false }, &[], &[cell_ty]);
+        let to_content = self
+            .cx
+            .make(Head::Pointer { is_mutable: true }, &[], &[content]);
+        let address = self.cx.add(ExprKind::Address(cell), to_cell, span);
+        let pointer = self.cx.add(ExprKind::Cast(address), to_content, span);
+        self.cx.add(ExprKind::Deref(pointer), content, span)
     }
 
     fn inherited_lifetimes(&self, owner: types::Owner) -> u32 {

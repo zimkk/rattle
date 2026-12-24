@@ -164,6 +164,8 @@ struct Checker<'src> {
     /// How many places are held for closures that are checked late.
     unfilled: usize,
     is_unsafe: bool,
+    /// The path whose address alone is being taken, by `&raw`. That is safe for a `static mut`.
+    safe_static: Option<Span>,
     has_long_array: bool,
     is_constant: bool,
     is_unreachable: bool,
@@ -208,6 +210,7 @@ impl<'src> Checker<'src> {
             has_given_up: false,
             unfilled: 0,
             is_unsafe: false,
+            safe_static: None,
             has_long_array: false,
             is_constant: false,
             is_unreachable: false,
@@ -308,6 +311,9 @@ impl<'src> Checker<'src> {
                 return self.written_borrow(span, access, place, expected);
             }
             Source::RawBorrow { is_mutable, place } => {
+                if matches!(place.kind(), Source::Path(_)) {
+                    self.safe_static = Some(self.at(place.span()));
+                }
                 return self.expr(place, None, Rest::RawBorrowed { span, is_mutable });
             }
 
