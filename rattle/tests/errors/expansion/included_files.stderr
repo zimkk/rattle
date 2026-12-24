@@ -1,0 +1,37 @@
+error: the path has to be a string written in the call itself, of a file inside the folder of the crate's root, and `include_str!` needs UTF-8
+ --> included_files.rs:9:5
+  |
+9 |     include_bytes!("missing.bin").len()
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the path has to be a string written in the call itself, of a file inside the folder of the crate's root, and `include_str!` needs UTF-8
+  --> included_files.rs:13:5
+   |
+13 |     include_bytes!("../../../../Cargo.toml").len()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the path has to be a string written in the call itself, of a file inside the folder of the crate's root, and `include_str!` needs UTF-8
+  --> included_files.rs:17:5
+   |
+17 |     include_bytes!(concat!("included_files", ".rs")).len()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the path has to be a string written in the call itself, of a file inside the folder of the crate's root, and `include_str!` needs UTF-8
+  --> included_files.rs:21:5
+   |
+21 |     load!("included_files.rs").len()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the path has to be a string written in the call itself, of a file inside the folder of the crate's root, and `include_str!` needs UTF-8
+  --> included_files.rs:25:5
+   |
+25 |     include_bytes!(3).len()
+   |     ^^^^^^^^^^^^^^^^^
+
+error: `concat!` takes strings, characters, numbers and booleans, as literals
+  --> included_files.rs:29:5
+   |
+29 |     concat!("a", include_bytes!("included_files.rs"))
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+found 6 errors
