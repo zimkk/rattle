@@ -1,0 +1,39 @@
+3 10
+40 40
+80
+81 81
+true
+[1, 2, 9, 5] 4
+2 6
+Point { x: 5, y: 10 } true
+Point { x: 0, y: 10 }
+10
+["one", "two1"] two1
+only
+1 true
+true
+42
+some
+6 false
+some 4 7
+1 2 3
+4 4
+drop first
+second
+second
+drop second
+82 84
+4
+2 2
+21 ["lowest", "high"]
+21
+6 1 ()
+4096 3 3
+14
+8
+6
+5 9
+112 ([-1, -1, -1], true)
+([-1, 8, -1], false)
+8 8
+112 0

@@ -49,6 +49,23 @@ impl<'src> Context<'src> {
         self.scope.items().lang(lang)
     }
 
+    /// `UnsafeCell::new`. The cell's field is private, so other crates can't fill it in.
+    pub(crate) fn cell_maker(&self) -> Option<ItemId>
+        ensures {
+            IfSome result (λ it. HasFunction self.now it × (parameters_at self.now.items it ≤ 1))
+        }
+    {
+        let id = ItemId::root("core")
+            .child("cell")
+            .child("impl-UnsafeCell-T")
+            .child("new");
+        if self.is_function(id) && self.item(id).generics().parameters().len() <= 1 {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn main_may_print(&self) -> bool {
         self.scope.main_may_print()
     }
