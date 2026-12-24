@@ -1,0 +1,22 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Starts other programs, as Rust's `std::process` does. That module's other items are here too, so a program can
+//! write `use process::` wherever Rust has `use std::process::`.
+
+mod child;
+mod command;
+mod host;
+mod status;
+mod stdio;
+
+pub use child::{Child, Output};
+pub use command::Command;
+pub use status::ExitStatus;
+pub use std::process::{ExitCode, Termination, abort, exit, id};
+pub use stdio::{ChildStderr, ChildStdin, ChildStdout, Stdio};
+
+/// What Rust has in `std::os::unix::process`.
+pub mod unix {
+    pub use crate::status::ExitStatusExt;
+}

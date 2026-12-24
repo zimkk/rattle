@@ -1,0 +1,33 @@
+Output { status: ExitStatus(unix_wait_status(0)), stdout: "[a b][][$HOME][*][é]", stderr: "" } exit status: 0
+"printf" "[%s]" "a b" "" "$HOME" "*" "é"
+[a b][][$HOME][*][é][last]
+3 2 yes
+/
+none
+/usr
+only none
+/
+exit status: 0 ExitStatus(unix_wait_status(0)) Some(0) None true
+exit status: 3 ExitStatus(unix_wait_status(768)) Some(3) None false
+signal: 9 (SIGKILL) ExitStatus(unix_wait_status(9)) None Some(9) false
+signal: 15 (SIGTERM) ExitStatus(unix_wait_status(15)) None Some(15) false
+signal: 11 (SIGSEGV) (core dumped) true
+Err((NotFound, Some(2)))
+Err(NotFound)
+Err(PermissionDenied)
+Err(NotFound)
+InvalidInput nul byte found in provided data
+true false
+"through a pipe"
+"a\nb\nc\n" exit status: 0
+"one\ntwo\n" exit status: 0
+200000 300000 exit status: 7
+None true
+signal: 9 (SIGKILL)
+Some(ExitStatus(unix_wait_status(9))) true
+exit status: 5
+Output { status: ExitStatus(unix_wait_status(13)), stdout: "y\n", stderr: "" }
+before
+from the parent
+between
+after
