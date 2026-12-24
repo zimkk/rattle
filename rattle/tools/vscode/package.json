@@ -1,0 +1,40 @@
+{
+  "name": "rattle-colors",
+  "displayName": "Rattle and AnTT colors",
+  "description": "Syntax colors for Rattle (.rt) and AnTT (.antt) files",
+  "publisher": "rattle",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "rattle",
+        "aliases": ["Rattle"],
+        "extensions": [".rt"],
+        "configuration": "./rattle.configuration.json"
+      },
+      {
+        "id": "antt",
+        "aliases": ["AnTT"],
+        "extensions": [".antt"],
+        "configuration": "./antt.configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "rattle",
+        "scopeName": "source.rattle",
+        "path": "./rattle.tmLanguage.json",
+        "embeddedLanguages": { "meta.embedded.block.antt": "antt" }
+      },
+      {
+        "language": "antt",
+        "scopeName": "source.antt",
+        "path": "./antt.tmLanguage.json"
+      }
+    ]
+  }
+}

@@ -4,6 +4,14 @@
 load("//bazel:rules.bzl", "rattle_library")
 load("//tests:defs.bzl", "theorem_test")
 
+exports_files(
+    [
+        "src/glance.rt",
+        "src/keyword.rt",
+    ],
+    visibility = ["//tools/vscode:__pkg__"],
+)
+
 rattle_library(
     name = "syntax",
     proves_on_build = False,
