@@ -102,10 +102,14 @@ impl Expander {
         let question = question_of(built_in, arguments, cause)?;
 
         let (answer, mut out) = (scope.answer(&question)?, TokenBuf::new());
-        if matches!(&question, Question::Line(_) | Question::Column(_)) {
-            push_one(&format!("{answer}u32"), Origin::Source, &mut out)?;
-        } else {
-            push_string(&answer, &mut out)?;
+        match &question {
+            Question::Line(_) | Question::Column(_) => push_one(
+                &format!("{answer}u32"),
+                Origin::Source,
+                &mut out,
+            )?,
+            Question::Bytes(_) => push_one(&format!("b\"{answer}\""), Origin::Mark(0), &mut out)?,
+            _ => push_string(&answer, &mut out)?,
         }
         self.fuel.spend(out.weight())?;
         Ok(Written::new(out, false))
@@ -212,7 +216,7 @@ impl Joining {
 fn is_question(built_in: &str) -> bool {
     matches!(
         built_in,
-        "column" | "file" | "include_str" | "line" | "module_path"
+        "column" | "file" | "include_bytes" | "include_str" | "line" | "module_path"
     )
 }
 
@@ -226,10 +230,15 @@ fn question_of(built_in: &str, arguments: Input<'_>, cause: Span) -> Result<Ques
         ("file", 0) => Question::File,
         ("line", 0) => Question::Line(cause),
         ("module_path", 0) => Question::Module,
-        ("include_str", 1) => Question::Text(text_of(tokens.spelling(0), false).ok_or(
-            Error::NotIncluded,
-        )?),
-        ("include_str", _) => return Err(Error::NotIncluded),
+        ("include_bytes" | "include_str", 1) => {
+            let path = text_of(tokens.spelling(0), false).ok_or(Error::NotIncluded)?;
+            if built_in == "include_str" {
+                Question::Text(path)
+            } else {
+                Question::Bytes(path)
+            }
+        }
+        ("include_bytes" | "include_str", _) => return Err(Error::NotIncluded),
         _ => return Err(Error::NoRuleMatches),
     })
 }
