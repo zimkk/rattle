@@ -122,6 +122,10 @@ fn divides_more(x: u32) -> bool
         && x.wrapping_rem(1) == x.strict_rem(1)
         && x.overflowing_div(1).0 == x.strict_div(1)
         && !x.overflowing_rem(1).1
+        && x.wrapping_div_euclid(1) == x
+        && x.wrapping_rem_euclid(1) == 0
+        && x.overflowing_div_euclid(1).0 == x
+        && !x.overflowing_rem_euclid(1).1
         && x.midpoint(x + 2) == x + 1
         && x.strict_add(1).strict_mul(2).strict_sub(2) == x * 2
         && 2u32.strict_pow(3) == 8
