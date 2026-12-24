@@ -1,0 +1,167 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Warnings, which never make a build fail. They follow rustc's lint `unused_must_use`.
+
+mod allowed;
+
+use crate::error::{Diagnostic, Error, Failure, Unused};
+use crate::modules::Module;
+use crate::outputs::{Errors, in_order, report};
+use crate::{Key, Session};
+use allowed::Allowed;
+use base::ItemId;
+use std::collections::HashMap;
+use syntax::{Attribute, ExprKind, Item, ItemKind, List, Literal};
+use types::Owner;
+
+impl Session {
+    /// Those in the batches that have been checked since the crate last resolved.
+    pub fn warnings(&self) -> Errors {
+        let mut found = Vec::new();
+        for batch in self.all_batches() {
+            if let Some(value) = self.find(Key::Mir(batch)) {
+                for failure in &value.mir().unused {
+                    found.extend(self.marked(failure));
+                }
+            }
+        }
+
+        let mut placed = Vec::new();
+        report(self, &found, &mut placed);
+        let mut allowed = HashMap::new();
+        placed.retain(|it| !self.allows(it, &mut allowed));
+        in_order(placed)
+    }
+
+    /// Those that its items' attributes confirm, with at most one for each statement.
+    fn marked(&self, failure: &Failure) -> Option<Failure> {
+        let mut errors = Vec::new();
+        for (span, error) in &failure.errors {
+            let is_repeated = matches!(errors.last(), Some((last, _)) if last == span);
+            if !is_repeated
+                && let Some(confirmed) = self.confirmed(error)
+            {
+                errors.push((*span, confirmed));
+            }
+        }
+        if errors.is_empty() {
+            return None;
+        }
+
+        let mut found = Failure::of_all(failure.item, errors);
+        found.bodies = failure.bodies.clone();
+        Some(found)
+    }
+
+    fn confirmed(&self, error: &Error) -> Option<Error> {
+        let Error::Unused(
+            Unused::Marked {
+                item,
+                name,
+                is_returned,
+                ..
+            },
+        ) = error
+        else {
+            return Some(error.clone());
+        };
+        Some(Error::Unused(Unused::Marked {
+            item: *item,
+            name: name.clone(),
+            is_returned: *is_returned,
+            reason: self.mark_on(*item)?,
+        }))
+    }
+
+    /// What the item's `#[must_use]` says, if it has one.
+    fn mark_on(&self, id: ItemId) -> Option<Option<String>> {
+        let item = self.items().find(id)?;
+        let owner = match item.kind() {
+            types::ItemKind::Function(signature) => signature.owner(),
+            _ => Owner::Module,
+        };
+        let (Owner::Impl(outer) | Owner::Trait(outer, _)) = owner else {
+            return mark_in(self.written(id)?.1.attributes());
+        };
+
+        let members = match self.written(outer)?.1.kind() {
+            ItemKind::Impl(it) => it.members(),
+            ItemKind::Trait(it) => it.members(),
+            _ => return None,
+        };
+        for index in 0..members.len() {
+            let member = members.element(index);
+            if is_function(member, item.name()) {
+                return mark_in(member.attributes());
+            }
+        }
+        None
+    }
+
+    /// Whether an attribute at the warning, or around it, turns it off.
+    fn allows(&self, found: &Diagnostic, known: &mut HashMap<ItemId, Allowed>) -> bool {
+        let definitions = &self.passes.scope.definitions;
+        let path = definitions.path_of(found.module).unwrap_or(&[]);
+        for module in &self.modules {
+            let Some(inner) = path_below(definitions.path_of(module.id()), path) else {
+                continue;
+            };
+            if !known.contains_key(&module.id()) {
+                known.insert(module.id(), allowed_in(module));
+            }
+            let Some(allowed) = known.get(&module.id()) else {
+                continue;
+            };
+            let is_allowed = match inner {
+                [] => allowed.covers(found.span.start()),
+                _ => allowed.covers_module(inner),
+            };
+            if is_allowed {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn is_function(member: Item<'_>, name: &str) -> bool {
+    matches!(member.kind(), ItemKind::Function(it) if it.name().as_str() == name)
+}
+
+fn mark_in(attributes: List<'_, Attribute<'_>>) -> Option<Option<String>> {
+    for index in 0..attributes.len() {
+        let attribute = attributes.element(index);
+        if attribute.name().as_str() == "must_use" {
+            return Some(reason_in(attribute));
+        }
+    }
+    None
+}
+
+fn reason_in(attribute: Attribute<'_>) -> Option<String> {
+    if let ExprKind::Literal(token) = attribute.value()?.kind()
+        && let Ok(Literal::String(text)) = token.value()
+    {
+        return Some(String::from(text));
+    }
+    None
+}
+
+/// What is left of a path below this one, without its `::`. It is empty if they are the same.
+fn path_below<'a>(outer: Option<&[u8]>, path: &'a [u8]) -> Option<&'a [u8]> {
+    let rest = path.strip_prefix(outer?)?;
+    if rest.is_empty() {
+        Some(rest)
+    } else {
+        rest.strip_prefix(b"::")
+    }
+}
+
+/// The file's tree has spaces in place of these attributes, so this reads them from its text.
+fn allowed_in(module: &Module) -> Allowed {
+    let text = module.text_as_read();
+    // A `.rs` file's first line may be left out.
+    let skipped = text.len().saturating_sub(module.source().as_str().len());
+    Allowed::find(text.get(skipped..).unwrap_or(text))
+}

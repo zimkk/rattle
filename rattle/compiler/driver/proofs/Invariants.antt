@@ -64,7 +64,7 @@ pub from Rattle.driver.crate.invariants.Modules.Paths {𝓁} use
     modules-paths-children_of, modules-paths-named_by, modules-paths-within
 pub from Rattle.driver.crate.invariants.Modules.RsFiles {𝓁} use modules-rs_files-find_attributes
 pub from Rattle.driver.crate.invariants.Outputs {𝓁} use
-    outputs-at_field, outputs-built_in_ids, outputs-fail_on, outputs-headers_among, outputs-lay_out
+    outputs-at_field, outputs-built_in_ids, outputs-headers_among, outputs-in_order, outputs-lay_out
 pub from Rattle.driver.crate.invariants.Passes {𝓁} use passes-body_solver, passes-check_body
 pub from Rattle.driver.crate.invariants.Passes.Borrows {𝓁} use
     passes-borrows-check_promised_lifetimes, passes-borrows-functions_of, passes-borrows-sources_of

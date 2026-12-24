@@ -1,0 +1,197 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The parts of a file where an `#[allow(..)]` or an `#[expect(..)]` turns the warnings off.
+
+use base::checked::to_u32;
+use syntax::{TokenKind, first_token, trivia_len};
+
+/// The lint, and the groups that rustc has it in.
+const NAMES: [&str; 3] = ["unused_must_use", "unused", "warnings"];
+
+#[derive(Drop)]
+pub struct Allowed {
+    /// Where each starts and ends.
+    parts: Vec<(u32, u32)>,
+    /// The modules in other files that are declared under such an attribute.
+    modules: Vec<String>,
+}
+
+impl Allowed {
+    pub fn find(text: &str) -> Self {
+        let mut found = Allowed {
+            parts: Vec::new(),
+            modules: Vec::new(),
+        };
+        if !text.contains("allow") && !text.contains("expect") {
+            return found;
+        }
+
+        let tokens = Tokens::of(text);
+        for index in 0..tokens.all.len() {
+            if tokens.is(index, TokenKind::Pound) {
+                found.add(&tokens, index);
+            }
+        }
+        found
+    }
+
+    pub fn covers(&self, position: u32) -> bool {
+        self.parts
+            .iter()
+            .any(|it| it.0 <= position && position < it.1)
+    }
+
+    /// Takes a path from here to a module, such as `a::b`.
+    pub fn covers_module(&self, path: &[u8]) -> bool {
+        self.covers_whole()
+            || self.modules.iter().any(|it| {
+                matches!(path.strip_prefix(it.as_bytes()), Some(rest) if rest.is_empty() || rest.starts_with(b"::"))
+            })
+    }
+
+    fn covers_whole(&self) -> bool {
+        self.parts.iter().any(|it| it.1 == u32::MAX)
+    }
+
+    /// Adds what the attribute at this `#` turns off, if it does that.
+    fn add(&mut self, tokens: &Tokens<'_>, pound: usize) {
+        let is_inner = tokens.is(pound.saturating_add(1), TokenKind::Bang);
+        let open = pound.saturating_add(1).saturating_add(is_inner as usize);
+        if !tokens.is(open, TokenKind::OpenBracket) {
+            return;
+        }
+        let close = tokens.closing(open);
+        if !tokens.allows(open, close) {
+            return;
+        }
+
+        let first = close.saturating_add(1);
+        let last = if is_inner {
+            tokens.scope_end(first)
+        } else {
+            tokens.item_end(first)
+        };
+        self.parts.push((tokens.start(pound), tokens.end(last)));
+        if !is_inner && tokens.is(last, TokenKind::Semicolon) {
+            let name = last.saturating_sub(1);
+            if tokens.is(name.saturating_sub(1), TokenKind::Mod) {
+                self.modules.push(String::from(tokens.spelling(name)));
+            }
+        }
+    }
+}
+
+/// A text's tokens, with where each starts and ends.
+#[derive(Drop)]
+struct Tokens<'a> {
+    text: &'a str,
+    all: Vec<(TokenKind, usize, usize)>,
+}
+
+impl<'a> Tokens<'a> {
+    fn of(text: &'a str) -> Self {
+        let (bytes, mut all, mut position) = (text.as_bytes(), Vec::new(), 0usize);
+        while position < bytes.len() {
+            let rest = bytes.get(position..).unwrap_or(&[]);
+            let start = position.saturating_add(trivia_len(rest));
+            let (kind, len) = first_token(bytes.get(start..).unwrap_or(&[]));
+            if kind == TokenKind::End {
+                break;
+            }
+            position = start.saturating_add(len.max(1));
+            all.push((kind, start, position));
+        }
+        Tokens { text, all }
+    }
+
+    fn is(&self, index: usize, kind: TokenKind) -> bool {
+        matches!(self.all.get(index), Some(it) if it.0 == kind)
+    }
+
+    fn start(&self, index: usize) -> u32 {
+        self.all.get(index).map_or(u32::MAX, |it| to_u32(it.1))
+    }
+
+    /// The end of the text is past any position.
+    fn end(&self, index: usize) -> u32 {
+        self.all.get(index).map_or(u32::MAX, |it| to_u32(it.2))
+    }
+
+    fn spelling(&self, index: usize) -> &'a str {
+        match self.all.get(index) {
+            Some(&(_, start, end)) => self.text.get(start..end).unwrap_or(""),
+            None => "",
+        }
+    }
+
+    /// Whether the attribute between these is one, perhaps inside a `cfg_attr`.
+    fn allows(&self, open: usize, close: usize) -> bool {
+        let mut is_level = false;
+        for index in open..close {
+            let word = self.spelling(index);
+            is_level |= matches!(word, "allow" | "expect");
+            if is_level && NAMES.contains(&word) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The bracket that closes the one here.
+    fn closing(&self, open: usize) -> usize {
+        self.scope_end(open.saturating_add(1))
+    }
+
+    /// The bracket that closes the innermost one around this token.
+    fn scope_end(&self, first: usize) -> usize {
+        let mut depth = 0usize;
+        for index in first..self.all.len() {
+            match self.all[index].0 {
+                TokenKind::OpenParen | TokenKind::OpenBracket | TokenKind::OpenBrace => depth =
+                    depth.saturating_add(1),
+                TokenKind::CloseParen | TokenKind::CloseBracket | TokenKind::CloseBrace => {
+                    if depth == 0 {
+                        return index;
+                    }
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+        }
+        self.all.len()
+    }
+
+    /// The last token of the item or the statement that starts here.
+    fn item_end(&self, first: usize) -> usize {
+        let (mut index, mut in_clause) = (first, false);
+        while index < self.all.len() {
+            match self.all[index].0 {
+                TokenKind::OpenParen | TokenKind::OpenBracket => index = self.closing(index),
+                TokenKind::OpenBrace => {
+                    index = self.closing(index);
+                    if !in_clause && !self.goes_on(index.saturating_add(1)) {
+                        return index;
+                    }
+                    in_clause = false;
+                }
+                TokenKind::Requires | TokenKind::Ensures => in_clause = true,
+                TokenKind::Semicolon
+                | TokenKind::CloseParen
+                | TokenKind::CloseBracket
+                | TokenKind::CloseBrace => return index,
+                _ => {}
+            }
+            index = index.saturating_add(1);
+        }
+        index
+    }
+
+    /// Whether what comes after a block belongs to the same statement.
+    fn goes_on(&self, index: usize) -> bool {
+        matches!(
+            self.all.get(index),
+            Some((TokenKind::Else | TokenKind::Dot | TokenKind::Question, _, _))
+        )
+    }
+}

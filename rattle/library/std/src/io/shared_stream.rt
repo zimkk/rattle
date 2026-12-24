@@ -142,7 +142,7 @@ impl Stream {
                 _ => return,
             }
             if let Ok(mut guard) = self.state.try_lock() {
-                self.write_pending(&mut *guard);
+                let _ = self.write_pending(&mut *guard);
                 return;
             }
             thread::yield_now();

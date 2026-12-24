@@ -48,7 +48,6 @@ fn check_known(attribute: Attribute<'_>) -> Outcome<()> {
         "default" | "default_in_dyn" | "derived" | "long_tuples" | "never_zero" => Ok(()),
         "dialect" => Err((attribute.name().span(), Error::OnlyInModule)),
         "tactic" => Err((attribute.name().span(), Error::TacticAttribute)),
-        // Nothing reads `must_use` yet.
         "cold" | "must_use" if attribute.arguments().is_empty() => Ok(()),
         "non_exhaustive" | "test" if is_bare(attribute) => Ok(()),
         "cold" | "must_use" | "non_exhaustive" | "test" | "uses" => Err((

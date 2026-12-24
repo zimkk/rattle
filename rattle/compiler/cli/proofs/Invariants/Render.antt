@@ -7,11 +7,11 @@ from Prim.Native.Nat use ◌-◌
 use Rattle.cli.crate.given {𝓁} as goal
 use Rattle.goal_lemmas.specs.Loops as loops
 
-abbrev pub render-error : goal.render-error-given {0}
-render-error = record {
+abbrev pub render-printable : goal.render-printable-given {0}
+render-printable = record { loop-it = λ now. Unit }
+
+abbrev pub render-shown : goal.render-shown-given {0}
+render-shown = record {
   loop-module =
       λ now. loops.Counted now.module-iterator-initial now.module-iterator λ module-index. Unit;
 }
-
-abbrev pub render-printable : goal.render-printable-given {0}
-render-printable = record { loop-it = λ now. Unit }

@@ -255,6 +255,23 @@ impl Tree {
         &self.nodes
     }
 
+    /// Likewise, each statement that is only an expression, so that its value is dropped.
+    pub fn dropped(&self) -> Vec<(ExprKind, Ty, Span)> {
+        let mut all = Vec::new();
+        for (kind, _, _) in &self.nodes {
+            if let ExprKind::Block(run, _) = kind {
+                for index in run.start..run.end {
+                    if let Some(Statement::Expr(expr)) = self.statements.get(index as usize)
+                        && let Some(node) = self.nodes.get(expr.0 as usize)
+                    {
+                        all.push(*node);
+                    }
+                }
+            }
+        }
+        all
+    }
+
     /// That of the first of these `exprs`.
     pub fn first_span(&self, run: Run) -> Option<Span> {
         let first = self.exprs.get(run.start as usize)?;

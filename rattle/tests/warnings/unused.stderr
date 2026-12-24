@@ -1,0 +1,115 @@
+warning: unused future that must be used; it does nothing until it is awaited
+  --> unused.rs:49:5
+   |
+49 |     later();
+   |     ^^^^^^^
+
+warning: unused comparison that must be used
+  --> unused.rs:54:5
+   |
+54 |     a == b;
+   |     ^^^^^^
+
+warning: unused `Result` that must be used
+  --> unused.rs:71:5
+   |
+71 |     fails();
+   |     ^^^^^^^
+
+warning: unused return value of `marked` that must be used
+  --> unused.rs:72:5
+   |
+72 |     marked();
+   |     ^^^^^^^^
+
+warning: unused `Guard` that must be used: it does its work when it is dropped
+  --> unused.rs:73:5
+   |
+73 |     guard();
+   |     ^^^^^^^
+
+warning: unused return value of `area` that must be used: measuring changes nothing
+  --> unused.rs:74:5
+   |
+74 |     guard().area();
+   |     ^^^^^^^^^^^^^^
+
+warning: unused return value of `area` that must be used: measuring changes nothing
+  --> unused.rs:76:5
+   |
+76 |     shape.area();
+   |     ^^^^^^^^^^^^
+
+warning: unused comparison that must be used
+  --> unused.rs:78:5
+   |
+78 |     a == b;
+   |     ^^^^^^
+
+warning: unused arithmetic operation that must be used
+  --> unused.rs:79:5
+   |
+79 |     a - b;
+   |     ^^^^^
+
+warning: unused bitwise operation that must be used
+  --> unused.rs:80:5
+   |
+80 |     a & b;
+   |     ^^^^^
+
+warning: unused logical operation that must be used
+  --> unused.rs:81:5
+   |
+81 |     a < b && b < a;
+   |     ^^^^^^^^^^^^^^
+
+warning: unused unary operation that must be used
+  --> unused.rs:82:5
+   |
+82 |     !a;
+   |     ^^
+
+warning: unused comparison that must be used
+  --> unused.rs:83:5
+   |
+83 |     String::from("x") == "y";
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused `Result` that must be used
+  --> unused.rs:85:13
+   |
+85 |     ignore!(fails());
+   |             ^^^^^^^
+
+warning: unused `Result` that must be used
+  --> unused.rs:87:5
+   |
+87 |     write!(text, "{a}");
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused `Result` that must be used
+  --> unused.rs:88:5
+   |
+88 |     std::io::stdout().flush();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused `Result` that must be used
+  --> unused.rs:89:5
+   |
+89 |     if a == 1 { fails() } else { fails() };
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused `Result` that must be used
+  --> unused.rs:91:9
+   |
+91 |         fails();
+   |         ^^^^^^^
+
+warning: unused future that must be used; it does nothing until it is awaited
+  --> unused.rs:94:5
+   |
+94 |     runs();
+   |     ^^^^^^
+
+found 19 warnings

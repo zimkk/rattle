@@ -75,6 +75,28 @@ pub enum Error {
     ChangedByTests(Name),
     /// An earlier pass broke this rule, which no contract states yet.
     Internal(Rule),
+
+    /// Only a warning. A statement drops this value.
+    Unused(Unused),
+}
+
+/// A value that is most likely meant to be used.
+#[derive(Clone, Debug, Drop, PartialEq)]
+pub enum Unused {
+    Result,
+    /// It does nothing until it is awaited.
+    Future,
+    /// With the kind of the operator, in words.
+    Operation(&'static str),
+    /// What a function of the crate returns, or a value of one of its types. Until it is reported, that
+    /// item may have no `#[must_use]`.
+    Marked {
+        item: ItemId,
+        name: Name,
+        is_returned: bool,
+        /// What the attribute says.
+        reason: Option<String>,
+    },
 }
 
 /// Why running a constant's body gave no value.
@@ -359,6 +381,19 @@ impl Failure {
 
     pub(crate) fn is_internal(&self) -> bool {
         self.errors.iter().any(|(_, error)| error.is_internal())
+    }
+
+    /// For one of values that aren't used. Two expansions count as different.
+    #[total]
+    pub(crate) fn is_same_unused(&self, other: &Failure) -> bool {
+        self.item == other.item
+            && self.bodies.is_empty()
+            && other.bodies.is_empty()
+            && self.errors.len() == other.errors.len()
+            && self.errors.iter().zip(other.errors.iter()).all(|(a, b)| {
+                a.0 == b.0
+                    && matches!((&a.1, &b.1), (Error::Unused(this), Error::Unused(that)) if this == that)
+            })
     }
 
     pub(crate) fn is_at_limit(&self) -> bool {

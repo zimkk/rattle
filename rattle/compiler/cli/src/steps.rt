@@ -138,6 +138,7 @@ pub fn object(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     let outcome = session.object(pool);
     check_layouts(arguments, &session)?;
     let object = outcome.map_err(|errors| render::errors(&session, &errors))?;
+    disk::warn(&session)?;
     let outcome = with_own_versions(&mut session, used, pool);
     check_layouts(arguments, &session)?;
     let versions = outcome?;

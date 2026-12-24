@@ -59,6 +59,7 @@ struct Checked {
     arguments: Arguments,
     progress: Outcome,
     claims: Vec<Claim>,
+    unused: Vec<Failure>,
 }
 
 /// An item that is ready for the last stage.
@@ -69,6 +70,7 @@ pub struct Typed {
     pub(super) arguments: Arguments,
     pub(super) progress: Outcome,
     pub(super) claims: Vec<Claim>,
+    pub(super) unused: Vec<Failure>,
     pub(super) early: Option<Box<Early>>,
 }
 
@@ -80,6 +82,7 @@ impl Typed {
                 arguments,
                 progress,
                 claims,
+                unused,
             },
         ) = (opened, checked);
         Typed {
@@ -88,6 +91,7 @@ impl Typed {
             arguments,
             progress,
             claims,
+            unused,
             early,
         }
     }
@@ -100,6 +104,7 @@ impl Typed {
             arguments: Arguments::new(),
             progress: Ok(Progress::Checked(Some(bodies))),
             claims,
+            unused: Vec::new(),
             early: None,
         }
     }
@@ -255,7 +260,8 @@ fn end_batch(
         add_files(scope, scratch, id, &mut out);
     }
     let printed = replace(&mut scratch.printed, Vec::new());
-    let checked = out.finish(scratch.claims.clone(), printed);
+    let unused = replace(&mut scratch.unused, Vec::new());
+    let checked = out.finish(scratch.claims.clone(), printed, unused);
     scope.definitions.note_reads(&checked.reads);
     scratch.forget();
     checked
@@ -405,6 +411,7 @@ fn finish(
     reads: &mut Reads,
 ) -> Checked {
     let earlier = replace(&mut scratch.claims, Vec::new());
+    let earlier_unused = replace(&mut scratch.unused, Vec::new());
     let progress = match left {
         Left::Elaborate(solved, member) => with_bodies(solved.elaborate(
             scratch,
@@ -419,6 +426,7 @@ fn finish(
         arguments,
         progress,
         claims: replace(&mut scratch.claims, earlier),
+        unused: replace(&mut scratch.unused, earlier_unused),
     }
 }
 

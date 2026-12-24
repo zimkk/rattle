@@ -7,7 +7,9 @@ use crate::stored;
 use encoding::catalog::{Catalog, Run};
 use crate::header::{self, Kind};
 use crate::messages;
+use crate::render;
 use base::Name;
+use driver::Session;
 use encoding::Encode;
 use files::{Disk, Files};
 use limits::{CompilationConfig, FILES_KEPT_OPEN};
@@ -476,10 +478,26 @@ pub fn cannot(verb: &str, path: &str, error: &io::Error) -> String {
 
 #[unconfined]
 pub fn note(text: &str) -> Result<(), String> {
-    match io::stderr().write_all(format!("note: {text}\n").as_bytes()) {
+    print_aside(&format!("note: {text}\n"))
+}
+
+/// Prints what doesn't fail a build. This is one write, so that no other thread's text is inside it.
+#[unconfined]
+pub fn print_aside(text: &str) -> Result<(), String> {
+    match io::stderr().write_all(text.as_bytes()) {
         Ok(()) => Ok(()),
         Err(error) => Err(format!("error: can't print a note: {error}")),
     }
+}
+
+/// Prints those of what the session last built.
+#[unconfined]
+pub fn warn(session: &Session) -> Result<(), String> {
+    let report = render::warnings(session, &session.warnings());
+    if report.is_empty() {
+        return Ok(());
+    }
+    print_aside(&report)
 }
 
 fn too_large(path: &str) -> String {

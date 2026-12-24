@@ -11,15 +11,28 @@ use syntax::TokenKind;
 pub fn errors(session: &Session, errors: &[Diagnostic]) -> String {
     let mut report = String::new();
     for found in errors.iter().take(limits::MAX_PRINTED_ERRORS) {
-        report.push_str(&error(session, found));
+        report.push_str(&shown(session, found, "error"));
     }
     with_count(&report, errors.len())
 }
 
+/// It is empty if there are none.
+pub fn warnings(session: &Session, warnings: &[Diagnostic]) -> String {
+    let mut report = String::new();
+    for found in warnings.iter().take(limits::MAX_PRINTED_ERRORS) {
+        report.push_str(&shown(session, found, "warning"));
+    }
+    match warnings.len() {
+        0 => report,
+        1 => format!("{report}found 1 warning\n"),
+        count => format!("{report}found {count} warnings\n"),
+    }
+}
+
 /// An error in what a macro wrote is shown there, and then at each call that led to it.
-fn error(session: &Session, found: &Diagnostic) -> String {
+fn shown(session: &Session, found: &Diagnostic, kind: &str) -> String {
     let mut text = format!(
-        "error: {}\n",
+        "{kind}: {}\n",
         messages::error_about(found.error(), found.name())
     );
     let mut note = None;

@@ -525,7 +525,14 @@ pub fn fail_on(mut errors: Errors) -> Result<(), Errors> {
     if errors.iter().any(|it| !it.error().is_internal()) {
         errors.retain(|it| !it.error().is_internal());
     }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(in_order(errors))
+    }
+}
 
+pub fn in_order(errors: Errors) -> Errors {
     let mut numbered: Vec<(usize, Diagnostic)> = Vec::with_capacity(errors.len());
     for error in errors {
         let group = match numbered.last() {
@@ -536,9 +543,5 @@ pub fn fail_on(mut errors: Errors) -> Result<(), Errors> {
     }
 
     numbered.sort_by_key(|(group, error)| (*group, error.span().start()));
-    if numbered.is_empty() {
-        Ok(())
-    } else {
-        Err(numbered.into_iter().map(|(_, error)| error).collect())
-    }
+    numbered.into_iter().map(|(_, error)| error).collect()
 }

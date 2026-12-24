@@ -19,14 +19,14 @@ outputs-at_field = record {
 abbrev pub outputs-built_in_ids : goal.outputs-built_in_ids-given {0}
 outputs-built_in_ids = record { loop-checked = λ now. Unit }
 
-abbrev pub outputs-fail_on : goal.outputs-fail_on-given {0}
-outputs-fail_on = record { loop-error = λ now. Unit }
-
 abbrev pub outputs-headers_among : goal.outputs-headers_among-given {0}
 outputs-headers_among = record {
   batches = λ now. All IsOfAnItem now.headers;
   headers = λ now. All IsOfAnItem now.headers;
 }
+
+abbrev pub outputs-in_order : goal.outputs-in_order-given {0}
+outputs-in_order = record { loop-error = λ now. Unit }
 
 abbrev pub outputs-lay_out : goal.outputs-lay_out-given {0}
 outputs-lay_out = record {

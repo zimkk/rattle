@@ -68,7 +68,7 @@ pub(crate) fn report(
 fn print(info: &PanicHookInfo<'_>) {
     let text = crate::format!("{info}\n");
     let mut bytes = text.as_bytes();
-    write_directly(STANDARD_ERROR, &mut bytes);
+    let _ = write_directly(STANDARD_ERROR, &mut bytes);
 }
 
 #[derive(Drop)]
