@@ -11,6 +11,7 @@ use crate::error::{Error, Failure, LackingField, Rule};
 use crate::macros::name_at;
 use crate::scratch::Scratch;
 use base::{ItemId, Name, Span};
+use resolve::Lacking;
 use syntax::Input;
 use traits::{Impls, Solver};
 use typeck::Promoting;
@@ -39,10 +40,12 @@ pub(super) fn type_failure(
             errors.push((*span, Error::Resolve(unresolved)));
         } else {
             let name = name_at(source, *span);
-            errors.push((
-                *span,
-                Error::Types(error.explain(items, solver, inference, id, &name)),
-            ));
+            let message = error.explain(items, solver, inference, id, &name);
+            let worded = match lacking(&inference.inner, *error) {
+                Some(it) => Error::Lacks(message, it),
+                None => Error::Types(message),
+            };
+            errors.push((*span, worded));
         }
     }
     Failure::of_all(id, errors)
@@ -52,11 +55,46 @@ pub(super) fn type_failure(
 fn as_unresolved(error: typeck::Error) -> Option<resolve::Error> {
     match error {
         typeck::Error::Unresolved(inner)
-            if matches!(inner, resolve::Error::Internal | resolve::Error::UnknownName) => Some(
-            inner,
-        ),
+            if matches!(
+                inner,
+                resolve::Error::Internal
+                    | resolve::Error::UnknownName
+                    | resolve::Error::UnknownMember
+            ) => Some(inner),
         _ => None,
     }
+}
+
+/// What the search for a name that is spelled alike needs.
+fn lacking(inference: &types::proved::Inference, error: typeck::Error) -> Option<Lacking> {
+    match error {
+        typeck::Error::NoSuchField(ty) => Some(Lacking::Field(owner(inference, ty)?)),
+        typeck::Error::NoSuchMethod(ty) => Some(Lacking::Method(owner(inference, ty)?)),
+        _ => None,
+    }
+}
+
+fn owner(inference: &types::proved::Inference, ty: Ty) -> Option<resolve::Owner> {
+    let (head, arguments) = behind_references(inference, ty)?;
+    let argument = match arguments {
+        &[first, ..] => behind_references(inference, first),
+        [] => None,
+    };
+    Some(resolve::Owner {
+        head,
+        argument: argument.map(|it| it.0),
+    })
+}
+
+/// The head and the parts of what a reference leads to.
+fn behind_references(inference: &types::proved::Inference, mut ty: Ty) -> Option<(Head, &[Ty])> {
+    while inference.table().has(ty) {
+        match (inference.head(ty), inference.children(ty)) {
+            (Head::Reference(_) | Head::Binding(_), &[inner, ..]) => ty = inner,
+            found => return Some(found),
+        }
+    }
+    None
 }
 
 pub(super) fn has_internal(found: &[(Span, typeck::Error)]) -> bool {

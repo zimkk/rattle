@@ -1,0 +1,90 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! How far apart two spellings are.
+
+/// The closest name to a misspelled one, of those seen so far.
+#[derive(Drop)]
+pub(super) struct Closest<'n> {
+    wanted: &'n str,
+    found: Option<(usize, String)>,
+}
+
+impl<'n> Closest<'n> {
+    pub(super) fn new(wanted: &'n str) -> Self {
+        Closest {
+            wanted,
+            found: None,
+        }
+    }
+
+    /// Of names that are as close as each other, the first stays.
+    pub(super) fn consider(&mut self, name: &str) {
+        // The name itself was found, but as something that doesn't fit.
+        if name == self.wanted || name.starts_with('{') {
+            return;
+        }
+        let Some(edits) = edits_between(self.wanted, name) else {
+            return;
+        };
+        match &self.found {
+            Some((fewest, _)) if *fewest <= edits => {}
+            _ => self.found = Some((edits, name.to_string())),
+        }
+    }
+
+    pub(super) fn found(self) -> Option<String> {
+        Some(self.found?.1)
+    }
+}
+
+/// How many edits lead from one name to the other, if that is few for their length. An edit adds, drops
+/// or replaces a byte, or swaps two neighbors. The case of the letters counts for nothing if they are the
+/// same otherwise.
+fn edits_between(wanted: &str, name: &str) -> Option<usize> {
+    if wanted.eq_ignore_ascii_case(name) {
+        return Some(0);
+    }
+    let most = wanted.len().max(3) / 3;
+    let (shorter, longer) = (wanted.len().min(name.len()), wanted.len().max(name.len()));
+    if longer - shorter > most {
+        return None;
+    }
+    let edits = distance(wanted.as_bytes(), name.as_bytes());
+    (edits <= most && edits < shorter).then_some(edits)
+}
+
+fn distance(first: &[u8], second: &[u8]) -> usize {
+    let (mut before, mut above) = (Vec::new(), Vec::new());
+    for column in 0..second.len().saturating_add(1) {
+        above.push(column);
+    }
+
+    let mut last = None;
+    for (index, &byte) in first.iter().enumerate() {
+        let mut row = vec![index.saturating_add(1)];
+        let mut previous = None;
+        for (column, &other) in second.iter().enumerate() {
+            let next = column.saturating_add(1);
+            let mut edits = at(&above, column).saturating_add((byte != other) as usize);
+            edits = edits.min(at(&above, next).saturating_add(1));
+            edits = edits.min(at(&row, column).saturating_add(1));
+            if last == Some(other) && previous == Some(byte) {
+                edits = edits.min(at(&before, column.wrapping_sub(1)).saturating_add(1));
+            }
+            row.push(edits);
+            previous = Some(other);
+        }
+        before = above;
+        above = row;
+        last = Some(byte);
+    }
+    at(&above, second.len())
+}
+
+fn at(row: &[usize], column: usize) -> usize {
+    match row.get(column) {
+        Some(&edits) => edits,
+        None => usize::MAX,
+    }
+}

@@ -1,0 +1,176 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a file's text says of the place that a name is at.
+
+use crate::collect::blocks::covers;
+use crate::resolver::bindings;
+use base::{ItemId, Span};
+use syntax::{AnyNode, File, Form, Input};
+
+#[derive(Drop)]
+pub(super) struct Place {
+    /// The innermost module that isn't a block.
+    pub(super) module: ItemId,
+    /// The names before this one in its path.
+    pub(super) path: Vec<String>,
+    /// The variables and the generic parameters that are in scope.
+    pub(super) variables: Vec<String>,
+    /// If the innermost impl is for a type that one name is enough for, that name.
+    pub(super) self_type: Option<String>,
+}
+
+impl Place {
+    pub(super) fn of(file: ItemId, parsed: &File<'_>, span: Span) -> Self {
+        let mut place = Place {
+            module: file,
+            path: Vec::new(),
+            variables: Vec::new(),
+            self_type: None,
+        };
+        let (input, position) = (parsed.input(), span.start());
+
+        let (mut node, mut is_import) = (parsed.root(), false);
+        while let Some(inner) = child_at(node, position) {
+            node = inner;
+            is_import |= node.form() == Form::Use;
+            place.enter(input, node, position);
+        }
+        if !is_import {
+            place.path = path_before(input, position);
+        }
+        place
+    }
+
+    fn enter(&mut self, input: Input<'_>, node: AnyNode<'_>, position: u32) {
+        let children = node.children();
+        match node.form() {
+            Form::Module => {
+                if let Some(name) = children.get(0).and_then(|it| text_of(input, it)) {
+                    self.module = self.module.child(name);
+                }
+            }
+            Form::ImportPath => {
+                if let Some(first) = children.get(0)
+                    && !covers(first.span(), position)
+                {
+                    self.path
+                        .extend(text_of(input, first).map(|it| it.to_string()));
+                }
+            }
+            Form::Impl => {
+                self.self_type = children
+                    .get(2)
+                    .and_then(|it| text_of(input, it))
+                    .and_then(|it| lone_name(it))
+                    .map(|it| it.to_string());
+            }
+            Form::Function => self.enter_function(input, node, position),
+            _ => {}
+        }
+        self.add_generics(input, node);
+    }
+
+    fn add_generics(&mut self, input: Input<'_>, node: AnyNode<'_>) {
+        let lists = node.children();
+        for index in 0..lists.len() {
+            let parameters = lists.element(index).children();
+            for position in 0..parameters.len() {
+                let parameter = parameters.element(position);
+                if matches!(parameter.form(), Form::TypeParameter | Form::ConstParameter)
+                    && let Some(name) = parameter.children().get(1)
+                {
+                    self.variables
+                        .extend(text_of(input, name).map(|it| it.to_string()));
+                }
+            }
+        }
+    }
+
+    fn enter_function(&mut self, input: Input<'_>, node: AnyNode<'_>, position: u32) {
+        let Some(written) = node.function_body() else {
+            return;
+        };
+        let span = written.span();
+        if !covers(span, position) {
+            return;
+        }
+        self.add_variables(input, node, 0, position);
+        if let Ok(body) = &syntax::parse_body_text(written, &mut syntax::Scratch::new()) {
+            self.add_variables(input, body.root(), span.start(), position);
+        }
+    }
+
+    /// `node` counts from `start`.
+    fn add_variables(&mut self, input: Input<'_>, node: AnyNode<'_>, start: u32, position: u32) {
+        for &(name, reach) in &bindings(node) {
+            let from = start.saturating_add(reach.start);
+            let to = start.saturating_add(reach.end);
+            if from <= position
+                && position < to
+                && let Some(part) = input.part(Span::new(
+                    start.saturating_add(name.start()),
+                    name.len(),
+                ))
+                && matches!(part.as_str().as_bytes(), [b'a'..=b'z' | b'_', ..])
+            {
+                self.variables.push(part.as_str().to_string());
+            }
+        }
+    }
+}
+
+fn child_at<'a>(node: AnyNode<'a>, position: u32) -> Option<AnyNode<'a>> {
+    let children = node.children();
+    for index in 0..children.len() {
+        let child = children.element(index);
+        if covers(child.span(), position) {
+            return Some(child);
+        }
+    }
+    None
+}
+
+fn text_of<'a>(input: Input<'a>, node: AnyNode<'_>) -> Option<&'a str> {
+    Some(input.part(node.span())?.as_str())
+}
+
+/// `Tree` for `Tree` and `Tree<T>`.
+fn lone_name(ty: &str) -> Option<&str> {
+    let end = syntax::word_end(ty.as_bytes(), 0);
+    let rest = ty.get(end..)?.trim_start();
+    if end > 0 && (rest.is_empty() || rest.starts_with('<')) {
+        ty.get(..end)
+    } else {
+        None
+    }
+}
+
+/// The names before this position that `::` joins to what is there.
+fn path_before(input: Input<'_>, position: u32) -> Vec<String> {
+    let (mut path, mut rest) = (
+        Vec::new(),
+        input.as_str().get(..position as usize).unwrap_or(""),
+    );
+    while let Some(before) = rest.trim_end().strip_suffix("::") {
+        let before = before.trim_end();
+        let mut start = before.len();
+        for &byte in before.as_bytes().iter().rev() {
+            if !syntax::is_word(byte) {
+                break;
+            }
+            start = start.saturating_sub(1);
+        }
+        let Some((outer, name)) = before.split_at_checked(start) else {
+            break;
+        };
+        // Without a name, this is `::name` or `Type<u8>::name`, and an empty one is never found.
+        path.push(name.to_string());
+        if name.is_empty() {
+            break;
+        }
+        rest = outer;
+    }
+    path.reverse();
+    path
+}
