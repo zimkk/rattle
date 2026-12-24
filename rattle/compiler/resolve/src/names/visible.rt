@@ -1,0 +1,82 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Lists the names that a place can use, for a message about one that it can't.
+
+use super::{Binding, NAMESPACES, Names, Namespace};
+use base::ItemId;
+use types::FullName;
+
+impl Names {
+    /// What a path can start with in this module, other than a crate. The nearest come first, and the
+    /// hidden aren't left out.
+    pub(crate) fn visible_from(&self, module: ItemId, is_macro: bool) -> Vec<&Binding> {
+        let (mut found, mut scope) = (self.visible_in(module, module, is_macro), module);
+        while let Some(outer) = self.around_block(scope) {
+            scope = outer;
+            found.append(&mut self.visible_in(module, scope, is_macro));
+        }
+
+        if is_macro {
+            while let Some(outer) = self.parent(scope) {
+                scope = outer;
+                self.push_visible(module, scope, is_macro, &mut found);
+            }
+        } else if let Some(core) = self.dependency("core")
+            && let Some(aliases) = self.get(core, "primitive", Namespace::Types)
+        {
+            self.push_visible(module, aliases.target.id(), is_macro, &mut found);
+        }
+        for &prelude in &self.std_preludes {
+            self.push_visible(module, prelude, is_macro, &mut found);
+        }
+        if let Some(prelude) = self.prelude {
+            self.push_visible(module, prelude, is_macro, &mut found);
+        }
+        found
+    }
+
+    /// The names in `parent`, a module or an enum, with those that its own globs bring.
+    pub(crate) fn visible_in(
+        &self,
+        module: ItemId,
+        parent: ItemId,
+        is_macro: bool,
+    ) -> Vec<&Binding> {
+        let mut found = Vec::new();
+        self.push_visible(module, parent, is_macro, &mut found);
+        for &(from, visibility) in self.globs_of(parent) {
+            if self.can_see(module, visibility) {
+                self.push_visible(module, from, is_macro, &mut found);
+            }
+        }
+        found
+    }
+
+    fn push_visible<'a>(
+        &'a self,
+        module: ItemId,
+        parent: ItemId,
+        is_macro: bool,
+        found: &mut Vec<&'a Binding>,
+    ) {
+        let mut all = Vec::new();
+        for binding in self.added() {
+            if binding.parent == parent {
+                all.push(binding);
+            }
+        }
+        self.push_shared(parent, &mut all);
+        for binding in all {
+            if is_macro != NAMESPACES.contains(&binding.namespace)
+                && self.can_see(module, binding.visibility)
+            {
+                found.push(binding);
+            }
+        }
+    }
+
+    pub(crate) fn dependencies(&self) -> &[FullName] {
+        &self.dependencies
+    }
+}

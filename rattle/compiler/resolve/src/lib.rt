@@ -27,6 +27,7 @@ mod macros;
 mod names;
 mod resolver;
 mod scope;
+mod similar;
 mod steps;
 mod terms;
 mod update;
@@ -53,4 +54,5 @@ pub use resolver::{
     resolve_round,
 };
 pub use scope::{Numbers, promised_lifetimes};
+pub use similar::{Lacking, Owner};
 pub use terms::{names_lifetime, names_lifetime_or_level};

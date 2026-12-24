@@ -237,15 +237,46 @@ impl<'a> Placer<'a> {
         }
     }
 
-    /// Imports are found only now, so that a failure which an edit keeps never has stale ones.
-    fn add(self, mut found: Diagnostic, out: &mut Vec<Diagnostic>) {
-        if matches!(found.error, Error::Resolve(resolve::Error::UnknownName))
-            && out.len() < limits::MAX_PRINTED_ERRORS
-            && let Some(name) = &found.name
-        {
-            found.imports = self.definitions.paths_to(name.as_str());
+    /// Suggestions are found only now, so that a failure which an edit keeps never has stale ones.
+    fn add(self, found: Diagnostic, out: &mut Vec<Diagnostic>) {
+        let mut placed = self.out_of_expansions(found);
+        if out.len() < limits::MAX_PRINTED_ERRORS {
+            placed.suggestions = self.suggestions(&placed);
         }
-        out.push(self.out_of_expansions(found));
+        out.push(placed);
+    }
+
+    fn suggestions(self, found: &Diagnostic) -> Vec<String> {
+        let Some(name) = &found.name else {
+            return Vec::new();
+        };
+        if matches!(found.error, Error::Resolve(resolve::Error::UnknownName)) {
+            let paths = self.definitions.paths_to(name.as_str());
+            if !paths.is_empty() {
+                return paths;
+            }
+        }
+        self.similar_to(found, name.as_str()).into_iter().collect()
+    }
+
+    /// A name that is spelled almost like this one, and that would fit where it is written.
+    fn similar_to(self, found: &Diagnostic, name: &str) -> Option<String> {
+        let (file, definitions) = (self.file(found.module)?.file(), self.definitions);
+        let is_macro = match &found.error {
+            Error::Resolve(resolve::Error::Macro(expansion::Error::UnknownMacro)) => true,
+            Error::Resolve(resolve::Error::UnknownName | resolve::Error::UnknownMember) => false,
+            Error::Lacks(_, lacking) => {
+                return definitions.similar_member(found.module, file, found.span, name, *lacking);
+            }
+            _ => return None,
+        };
+
+        // A macro may have written it, and what it can name is hard to tell.
+        let written = file.input().part(found.span)?.as_str();
+        if !(written == name || is_macro && written.starts_with(name)) {
+            return None;
+        }
+        definitions.similar_name(found.module, file, found.span, name, is_macro)
     }
 
     fn in_file(self, found: Diagnostic, start: u32, bodies: &[Arc<ExpandedBody>]) -> Diagnostic {

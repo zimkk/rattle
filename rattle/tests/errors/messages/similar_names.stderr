@@ -1,0 +1,200 @@
+error: `&Point` has no visible field `heigth`
+  --> similar_names.rs:18:27
+   |
+18 |         self.width * self.heigth
+   |                           ^^^^^^
+note: you may mean `height`
+
+error: this type or trait has no member `sqaure`
+  --> similar_names.rs:22:15
+   |
+22 |         Self::sqaure(side)
+   |               ^^^^^^
+note: you may mean `square`
+
+error: nothing named `hiden` is in scope
+  --> similar_names.rs:43:9
+   |
+43 |         hiden();
+   |         ^^^^^
+note: you may mean `hidden`
+
+error: nothing named `compute_totl` is in scope
+  --> similar_names.rs:44:16
+   |
+44 |         super::compute_totl(1);
+   |                ^^^^^^^^^^^^
+note: you may mean `compute_total`
+
+error: nothing named `countr` is in scope
+  --> similar_names.rs:60:20
+   |
+60 |     println!("{}", countr);
+   |                    ^^^^^^
+note: you may mean `counter`
+
+error: nothing named `vlaue` is in scope
+  --> similar_names.rs:62:32
+   |
+62 |         let add = |value: i32| vlaue + indx;
+   |                                ^^^^^
+note: you may mean `value`
+
+error: nothing named `indx` is in scope
+  --> similar_names.rs:62:40
+   |
+62 |         let add = |value: i32| vlaue + indx;
+   |                                        ^^^^
+note: you may mean `index`
+
+error: nothing named `iner` is in scope
+  --> similar_names.rs:65:9
+   |
+65 |         iner;
+   |         ^^^^
+note: you may mean `inner`
+
+error: nothing named `inne` is in scope
+  --> similar_names.rs:68:5
+   |
+68 |     inne;
+   |     ^^^^
+
+error: nothing named `x` is in scope
+  --> similar_names.rs:69:5
+   |
+69 |     x;
+   |     ^
+
+error: nothing named `compute` is in scope
+  --> similar_names.rs:70:5
+   |
+70 |     compute;
+   |     ^^^^^^^
+
+error: nothing named `Strng` is in scope
+  --> similar_names.rs:74:16
+   |
+74 |     let first: Strng;
+   |                ^^^^^
+note: you may mean `String`
+
+error: nothing named `u46` is in scope
+  --> similar_names.rs:75:17
+   |
+75 |     let second: u46;
+   |                 ^^^
+note: you may mean `u64`
+
+error: this type or trait has no member `Nroth`
+  --> similar_names.rs:79:16
+   |
+79 |     Direction::Nroth;
+   |                ^^^^^
+note: you may mean `North`
+
+error: this type or trait has no member `ORIGN`
+  --> similar_names.rs:80:12
+   |
+80 |     Point::ORIGN;
+   |            ^^^^^
+note: you may mean `ORIGIN`
+
+error: nothing named `cirlce` is in scope
+  --> similar_names.rs:81:13
+   |
+81 |     shapes::cirlce();
+   |             ^^^^^^
+note: you may mean `circle`
+
+error: nothing named `hiden` is in scope
+  --> similar_names.rs:83:13
+   |
+83 |     shapes::hiden();
+   |             ^^^^^
+
+error: nothing named `mme` is in scope
+  --> similar_names.rs:84:10
+   |
+84 |     std::mme::swap;
+   |          ^^^
+note: you may mean `mem`
+
+error: `&Point` has no method `aera` in scope
+  --> similar_names.rs:88:11
+   |
+88 |     point.aera();
+   |           ^^^^
+note: you may mean `area`
+
+error: `&Point` has no method `pant` in scope
+  --> similar_names.rs:89:11
+   |
+89 |     point.pant();
+   |           ^^^^
+note: you may mean `paint`
+
+error: `&Point` has no method `clnoe` in scope
+  --> similar_names.rs:90:11
+   |
+90 |     point.clnoe();
+   |           ^^^^^
+note: you may mean `clone`
+
+error: `Rc<Point>` has no method `aera` in scope
+  --> similar_names.rs:91:12
+   |
+91 |     shared.aera();
+   |            ^^^^
+note: you may mean `area`
+
+error: `Box<Point, Global>` has no visible field `widht`
+  --> similar_names.rs:92:11
+   |
+92 |     boxed.widht;
+   |           ^^^^^
+note: you may mean `width`
+
+error: `Vec<i32, Global>` has no method `psuh` in scope
+  --> similar_names.rs:93:10
+   |
+93 |     list.psuh(1);
+   |          ^^^^
+note: you may mean `push`
+
+error: `Vec<i32, Global>` has no method `itre` in scope
+  --> similar_names.rs:94:10
+   |
+94 |     list.itre();
+   |          ^^^^
+note: you may mean `iter`
+
+error: `String` has no method `trmi` in scope
+  --> similar_names.rs:95:10
+   |
+95 |     text.trmi();
+   |          ^^^^
+note: you may mean `trim`
+
+error: `Point` has no visible field `heigth`
+  --> similar_names.rs:96:23
+   |
+96 |     Point { width: 1, heigth: 2 };
+   |                       ^^^^^^
+note: you may mean `height`
+
+error: no macro named `prinltn` is in scope
+   --> similar_names.rs:100:5
+    |
+100 |     prinltn!("x");
+    |     ^^^^^^^^^^^^^
+note: you may mean `println`
+
+error: no macro named `shuot` is in scope
+   --> similar_names.rs:104:5
+    |
+104 |     shuot!(1);
+    |     ^^^^^^^^^
+note: you may mean `shout`
+
+found 29 errors
