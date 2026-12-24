@@ -1,0 +1,11 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The bytes of a `Cow<OsStr>`, whether it borrows them or owns them.
+from Prim.Native.Nat use ℕ
+from Rattle.std.types use borrow-cow-Cow as Cow, ffi-os_string-RefOsStr as RefOsStr
+from std.List use List
+
+abbrev pub os_contents : Cow RefOsStr (List ℕ) → List ℕ
+os_contents (Cow.Borrowed text) = text.bytes.now
+os_contents (Cow.Owned text) = text

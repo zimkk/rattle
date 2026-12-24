@@ -12,13 +12,15 @@ use Rattle.core.specs.Traits.Hash as hash
 from Rattle.std.specs.Borrow use contents
 use Rattle.std.specs.Collections.BTree as btree
 use Rattle.std.specs.Lemmas.BTree as btree_laws
+from Rattle.std.specs.System.CowOsStr use os_contents
 from Rattle.std.specs.System.CowPath use path_contents
 use Rattle.std.specs.System.Path as path
 from Rattle.std.types use
-    borrow-cow-Cow as Cow, path-RefPath as RefPath, path-buffer-PathBuf as PathBuf
+    borrow-cow-Cow as Cow, ffi-os_string-RefOsStr as RefOsStr, path-RefPath as RefPath,
+    path-buffer-PathBuf as PathBuf
 from RattleOwnership.References use RefValue
 from std.Bool use true
-from std.List use List
+from std.List use List, [], ◌∷◌
 
 pub ref_path-respects_eq :
     hash_laws.Respects
@@ -41,6 +43,15 @@ pub cow_str-respects_eq :
       λ (x : Cow (RefValue (List ℕ)) (List ℕ)). hash.text (contents x)
 cow_str-respects_eq =
     λ x y e. hash_laws.by_value hash.text (hash_laws.same_text (contents x) (contents y) e)
+
+pub cow_os_str-respects_eq :
+    hash_laws.Respects
+      (λ (x y : Cow RefOsStr (List ℕ)). cmp.text_eq (os_contents x) (os_contents y))
+      λ (x : Cow RefOsStr (List ℕ)). hash.slice true (λ (byte : ℕ). hash.bytes [ byte ]) (os_contents x)
+cow_os_str-respects_eq =
+    λ x y e.
+      hash_laws.by_value (hash.slice true (λ (byte : ℕ). hash.bytes [ byte ]))
+        (hash_laws.same_text (os_contents x) (os_contents y) e)
 
 pub path-respects_eq : hash_laws.Respects (λ (x y : List ℕ). cmp.is_eq (path.order x y)) path.hash
 path-respects_eq = λ x y. path.same_hash x y

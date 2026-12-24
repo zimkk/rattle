@@ -141,6 +141,9 @@ impl<'src> Checker<'src> {
             return self.operator(ExprKind::Binary(op, left, operand), self.cx.boolean(), span);
         }
 
+        if self.are_ordered_forms(op, left, right) {
+            return self.compare_by_trait(span, op, left, right);
+        }
         if self.are_lists_of_two_types(op, left, right) {
             return self.compare_lists(span, op, left, right);
         }
@@ -170,6 +173,21 @@ impl<'src> Checker<'src> {
             self.cx.ty(operands.0),
         );
         self.compare_by_trait(span, op, operands.0, operands.1)
+    }
+
+    /// Whether an impl compares two forms of a path or an `OsStr`, as in `path < buffer`. `==` needs that only
+    /// for two `Cow`s, since it compares other forms by reference.
+    fn are_ordered_forms(&mut self, op: BinaryOp, left: Expr, right: Expr) -> bool
+        requires { HasExpr self.old.cx left × HasExpr self.old.cx right }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        let (left_ty, right_ty) = (self.cx.ty(left), self.cx.ty(right));
+        let is_equality = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+        self.comparison(op).compares_two_types()
+            && (!is_equality || self.cx.head(left_ty) == self.cx.head(right_ty))
+            && !self.cx.may_unify(left_ty, right_ty)
+            && (self.leads_to_path(left_ty) || self.leads_to_path(right_ty))
+            && self.can_compare(op, left, right) == Some(true)
     }
 
     /// Elements that could have one type get that, so `list == []` needs no annotation. But if both the
@@ -634,6 +652,16 @@ impl<'src> Checker<'src> {
         self.is_library_type(ty)
             && self.candidate(LangItem::DerefUnsized, ty).is_some()
             && self.dyn_argument(ty).is_none()
+    }
+
+    /// Whether that holds of the type, or of what it refers to.
+    fn leads_to_path(&self, ty: Ty) -> bool
+        requires { HasTy self.now.cx ty }
+    {
+        match self.cx.as_reference(ty) {
+            Some((_, target)) => self.is_like_path(target),
+            None => self.is_like_path(ty),
+        }
     }
 
     pub(crate) fn is_library_type(&self, ty: Ty) -> bool

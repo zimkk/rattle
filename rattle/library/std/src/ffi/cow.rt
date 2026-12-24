@@ -1,0 +1,75 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! `Cow<OsStr>`
+
+use core::cmp::Ordering;
+use core::hash::{Hash, Hasher};
+use core::ops::DerefUnsized;
+use crate::borrow::{Borrow, Cow};
+use crate::ffi::{CowOsStr, RefOsStr};
+
+fn bytes<'a>(text: &'a CowOsStr<'_>) -> &'a [u8]
+    ensures { result.now ≡ specs.os_contents text.now }
+{
+    match text {
+        Cow::Borrowed(text) => text.bytes,
+        Cow::Owned(text) => text.bytes.as_slice(),
+    }
+}
+
+impl<'a, 'b: 'a> DerefUnsized<'a> for CowOsStr<'b> {
+    type Ref = RefOsStr<'a>;
+
+    fn deref(&'a self) -> RefOsStr<'a> {
+        RefOsStr { bytes: bytes(self) }
+    }
+}
+
+impl<'q> Borrow<RefOsStr<'q>> for CowOsStr<'_> {
+    ghost borrowed = { λ it. record { bytes = record { now = specs.os_contents it } } };
+
+    #[inline]
+    fn borrow<'a>(&'a self) -> RefOsStr<'a>
+    where
+        RefOsStr<'q>: 'a,
+    {
+        RefOsStr { bytes: bytes(self) }
+    }
+}
+
+// ---- It is compared by its bytes, as an `OsString` is.
+
+impl PartialEq for CowOsStr<'_> {
+    ghost eq = { λ x y. specs.cmp.text_eq (specs.os_contents x) (specs.os_contents y) };
+
+    fn eq(&self, other: &Self) -> bool {
+        bytes(self).cmp(bytes(other)).is_eq()
+    }
+}
+
+impl Eq for CowOsStr<'_> {}
+
+impl PartialOrd for CowOsStr<'_> {
+    ghost partial_cmp = { λ x y. Some (specs.cmp.text_cmp (specs.os_contents x) (specs.os_contents y)) };
+
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(bytes(self).cmp(bytes(other)))
+    }
+}
+
+impl Ord for CowOsStr<'_> {
+    ghost cmp = { λ x y. specs.cmp.text_cmp (specs.os_contents x) (specs.os_contents y) };
+
+    fn cmp(&self, other: &Self) -> Ordering {
+        bytes(self).cmp(bytes(other))
+    }
+}
+
+impl Hash for CowOsStr<'_> {
+    ghost hash = { λ x. specs.hash.slice true (λ byte. specs.hash.bytes [ byte ]) (specs.os_contents x) };
+
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        bytes(self).hash(state);
+    }
+}
