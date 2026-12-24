@@ -1,0 +1,62 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The protocol's places: lines, and in a line units of UTF-16, both from 0.
+
+use crate::Json;
+use base::Span;
+
+pub struct Places<'a> {
+    text: &'a str,
+    /// Where each line starts.
+    lines: Vec<usize>,
+}
+
+impl<'a> Places<'a> {
+    pub fn new(text: &'a str) -> Self {
+        let (mut lines, bytes) = (vec![0], text.as_bytes());
+        for index in 0..bytes.len() {
+            // A `\r` alone ends a line too.
+            if bytes[index] == b'\n'
+                || (bytes[index] == b'\r' && bytes.get(index + 1) != Some(&b'\n'))
+            {
+                lines.push(index + 1);
+            }
+        }
+        Places { text, lines }
+    }
+
+    /// `offset` counts bytes. One past the end is taken for the end, and one in a character for its end.
+    fn place(&self, offset: usize) -> Json {
+        let offset = offset.min(self.text.len());
+        let line = self.lines.partition_point(|start| *start <= offset) - 1;
+        let start = self.lines[line];
+        let mut units = 0;
+        for (index, it) in self.text[start..].char_indices() {
+            if start + index >= offset {
+                break;
+            }
+            units += it.len_utf16();
+        }
+        Json::object(vec![
+            ("line", Json::number(line)),
+            ("character", Json::number(units)),
+        ])
+    }
+
+    /// The range of a span that counts from `origin`.
+    pub fn range(&self, origin: u32, span: Span) -> Json {
+        let start = origin as usize + span.start() as usize;
+        Json::object(vec![
+            ("start", self.place(start)),
+            ("end", self.place(start + span.len() as usize)),
+        ])
+    }
+
+    pub fn whole(&self) -> Json {
+        Json::object(vec![
+            ("start", self.place(0)),
+            ("end", self.place(self.text.len())),
+        ])
+    }
+}

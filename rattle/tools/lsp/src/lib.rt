@@ -1,0 +1,19 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A language server for `.rt` files, without its input and output.
+//!
+//! [`Server::answer`] takes a message of the protocol and gives those to send back. What it knows of a
+//! file comes from the compiler's parser and from the formatter.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+mod errors;
+mod json;
+mod outline;
+mod places;
+mod server;
+
+pub use json::Json;
+pub use server::Server;

@@ -1,0 +1,174 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The outline of a file: its items, with their members, fields and variants.
+
+use crate::Json;
+use crate::places::Places;
+use base::Span;
+use syntax::{Field, FieldKind, Fields, File, Ident, Impl, Item, ItemKind, List};
+
+/// Modules that nest deeper aren't shown.
+const MOST_NESTED: usize = 50;
+
+/// The protocol's `SymbolKind`.
+#[derive(Clone, Copy)]
+enum Kind {
+    Module = 2,
+    Method = 6,
+    Property = 7,
+    Field = 8,
+    Enum = 10,
+    Interface = 11,
+    Function = 12,
+    Constant = 14,
+    Object = 19,
+    EnumMember = 22,
+    Struct = 23,
+    TypeParameter = 26,
+}
+
+struct Outliner<'t> {
+    text: &'t str,
+    places: Places<'t>,
+}
+
+pub fn outline(text: &str, file: &File<'_>) -> Json {
+    let outliner = Outliner {
+        text,
+        places: Places::new(text),
+    };
+    outliner.items(file.items(), false, 0)
+}
+
+impl Outliner<'_> {
+    fn items(&self, items: List<'_, Item<'_>>, are_members: bool, depth: usize) -> Json {
+        let mut symbols = Vec::new();
+        if depth <= MOST_NESTED {
+            let mut index = 0;
+            while let Some(item) = items.get(index) {
+                symbols.extend(self.item(item, are_members, depth));
+                index += 1;
+            }
+        }
+        Json::List(symbols)
+    }
+
+    fn item(&self, item: Item<'_>, is_member: bool, depth: usize) -> Option<Json> {
+        let none = Json::List(Vec::new());
+        let (name, kind, children) = match item.kind() {
+            ItemKind::Function(it) if is_member => (it.name(), Kind::Method, none),
+            ItemKind::Function(it) => (it.name(), Kind::Function, none),
+            ItemKind::Struct(it) => (it.name(), Kind::Struct, self.fields(it.fields())),
+            ItemKind::Enum(it) => {
+                let mut variants = Vec::new();
+                let mut index = 0;
+                while let Some(variant) = it.variants().get(index) {
+                    index += 1;
+                    let (name, fields) = (variant.name(), self.fields(variant.fields()));
+                    variants.push(self.named(name, name.span(), Kind::EnumMember, fields));
+                }
+                (it.name(), Kind::Enum, Json::List(variants))
+            }
+            ItemKind::Trait(it) => (
+                it.name(),
+                Kind::Interface,
+                self.items(it.members(), true, depth + 1),
+            ),
+            ItemKind::Impl(it) => return Some(self.implementation(item, it, depth)),
+            ItemKind::TypeAlias { name, .. } => (name, Kind::TypeParameter, none),
+            ItemKind::Const { name, .. } | ItemKind::Static { name, .. } => (
+                name,
+                Kind::Constant,
+                none,
+            ),
+            ItemKind::Module { name, items } => {
+                let inner = match items {
+                    Some(items) => self.items(items, false, depth + 1),
+                    None => none,
+                };
+                (name, Kind::Module, inner)
+            }
+            ItemKind::Extern { abi, items } => {
+                let title = format!("extern {}", self.written(abi.span()));
+                let inner = self.items(items, false, depth + 1);
+                return Some(self.symbol(title, item.span(), abi.span(), Kind::Module, inner));
+            }
+            ItemKind::Ghost { name, .. } => (name, Kind::Property, none),
+            ItemKind::MacroRules { name, .. } => (name, Kind::Function, none),
+            _ => return None,
+        };
+        Some(self.named(name, item.span(), kind, children))
+    }
+
+    fn implementation(&self, item: Item<'_>, it: Impl<'_>, depth: usize) -> Json {
+        let ty = it.self_type().span();
+        // From the trait to the type, as in `Display for Name`.
+        let start = match it.trait_path() {
+            Some(path) => path.span().start().min(ty.start()),
+            None => ty.start(),
+        };
+        let header = Span::new(start, ty.start() + ty.len() - start);
+        let mut title = String::from("impl");
+        for word in self.written(header).split_whitespace() {
+            title.push(' ');
+            title.push_str(word);
+        }
+        let members = self.items(it.members(), true, depth + 1);
+        self.symbol(title, item.span(), header, Kind::Object, members)
+    }
+
+    fn fields(&self, fields: Fields<'_>) -> Json {
+        let mut symbols = Vec::new();
+        if let Fields::Named(fields) = fields {
+            let mut index = 0;
+            while let Some(field) = fields.get(index) {
+                symbols.extend(self.field(field));
+                index += 1;
+            }
+        }
+        Json::List(symbols)
+    }
+
+    fn field(&self, field: Field<'_>) -> Option<Json> {
+        let (name, end, kind) = match field.kind() {
+            FieldKind::Real {
+                name: Some(name),
+                ty,
+                ..
+            } => (name, ty.span(), Kind::Field),
+            FieldKind::Ghost { name, ty } => (name, ty.span(), Kind::Property),
+            _ => return None,
+        };
+        let start = name.span().start();
+        let whole = Span::new(start, end.start() + end.len() - start);
+        Some(self.named(name, whole, kind, Json::List(Vec::new())))
+    }
+
+    fn written(&self, span: Span) -> &str {
+        let start = span.start() as usize;
+        self.text
+            .get(start..start + span.len() as usize)
+            .unwrap_or("")
+    }
+
+    fn named(&self, name: Ident<'_>, whole: Span, kind: Kind, children: Json) -> Json {
+        self.symbol(
+            String::from(name.as_str()),
+            whole,
+            name.span(),
+            kind,
+            children,
+        )
+    }
+
+    fn symbol(&self, name: String, whole: Span, chosen: Span, kind: Kind, children: Json) -> Json {
+        Json::object(vec![
+            ("name", Json::Text(name)),
+            ("kind", Json::number(kind as usize)),
+            ("range", self.places.range(0, whole)),
+            ("selectionRange", self.places.range(0, chosen)),
+            ("children", children),
+        ])
+    }
+}
