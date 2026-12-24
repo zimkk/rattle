@@ -1,0 +1,7 @@
+error: this number doesn't fit in `i32`
+ --> wide_enum.rt:6:12
+  |
+6 |     Last = 0x8000_0000,
+  |            ^^^^^^^^^^^
+
+found 1 error

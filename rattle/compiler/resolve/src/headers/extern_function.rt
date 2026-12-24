@@ -58,9 +58,10 @@ pub(super) fn with_abi<'s>(
     Ok(signature)
 }
 
+/// On x86-64 Linux, `"system"` is C's ABI.
 pub(crate) fn check_abi(abi: LiteralToken<'_>) -> Outcome<()> {
     match abi.value() {
-        Ok(Literal::String("C")) => Ok(()),
+        Ok(Literal::String("C" | "system")) => Ok(()),
         _ => Err((abi.span(), Error::Unsupported(Feature::FunctionAbi))),
     }
 }

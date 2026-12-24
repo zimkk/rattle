@@ -4,11 +4,11 @@ error: what an `extern "C"` or `extern "Rattle"` block declares is assumed, so i
 4 | extern "C" {}
   |        ^^^
 
-error: not supported yet: ABIs other than "C", "Rattle" and "Rust"
+error: not supported yet: ABIs other than "C", "system", "Rattle" and "Rust"
  --> blocks.rt:6:15
   |
-6 | unsafe extern "system" {}
-  |               ^^^^^^^^
+6 | unsafe extern "stdcall" {}
+  |               ^^^^^^^^^
 
 error: this block needs a `#[rust_path = ".."]` that names a crate or a module
  --> blocks.rt:8:8

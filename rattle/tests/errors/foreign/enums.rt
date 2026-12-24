@@ -1,0 +1,18 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#[repr(C)]
+enum WithFields {
+    Small(u8),
+    Empty,
+}
+
+#[repr(C, u8)]
+enum Two {
+    Only,
+}
+
+#[repr(C)]
+enum Never {}
+
+fn main() {}
