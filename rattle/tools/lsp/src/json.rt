@@ -65,6 +65,14 @@ impl Json {
         }
     }
 
+    /// It is `None` for a fraction, or a number below 0.
+    pub fn as_usize(&self) -> Option<usize> {
+        match self {
+            Json::Number(digits) => digits.as_str().parse::<usize>().ok(),
+            _ => None,
+        }
+    }
+
     pub fn write(&self, out: &mut String) {
         match self {
             Json::Null => out.push_str("null"),

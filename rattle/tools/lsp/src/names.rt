@@ -1,0 +1,553 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The items of a file, by their names, and where a path leads.
+
+use base::Span;
+use std::cell::Cell;
+use syntax::{AnyNode, Form, TokenKind};
+
+/// How many imports, aliases and globs one search follows. They may go round in a circle.
+const MOST_FOLLOWED: usize = 12;
+
+/// How many tables all searches look into. Modules with globs of one another have very many ways around.
+const MOST_STEPS: usize = 100_000;
+
+/// Where a text is in the file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Range {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Range {
+    pub fn of(origin: usize, span: Span) -> Self {
+        let start = origin + span.start() as usize;
+        Range {
+            start,
+            end: start + span.len() as usize,
+        }
+    }
+
+    pub fn has(self, position: usize) -> bool {
+        self.start <= position && position < self.end
+    }
+
+    pub fn text(self, text: &str) -> &str {
+        text.get(self.start..self.end).unwrap_or("")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Module,
+    /// A type or a trait.
+    Type,
+    Value,
+    Macro,
+    Field,
+    Import,
+}
+
+/// What may stand where a name does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Want {
+    /// Something that holds other names, before a `::`.
+    Holder,
+    Macro,
+    Any,
+}
+
+#[derive(Clone)]
+pub struct Name {
+    pub text: String,
+    pub range: Range,
+    pub kind: Kind,
+    /// The table of what it holds.
+    pub inside: Option<usize>,
+    /// Where an import leads.
+    path: Vec<String>,
+}
+
+/// The names in a module, a block with items, or a type.
+struct Table {
+    names: Vec<Name>,
+    globs: Vec<Vec<String>>,
+    /// The block's surroundings, or the module that a module is in.
+    outer: Option<usize>,
+    is_module: bool,
+}
+
+struct Implementation {
+    /// The table that the impl is in.
+    around: usize,
+    self_type: Vec<String>,
+    members: usize,
+    has_trait: bool,
+}
+
+pub struct Names<'t> {
+    text: &'t str,
+    tables: Vec<Table>,
+    implementations: Vec<Implementation>,
+    steps_left: Cell<usize>,
+}
+
+impl<'t> Names<'t> {
+    pub fn new(text: &'t str) -> Self {
+        Names {
+            text,
+            tables: Vec::new(),
+            implementations: Vec::new(),
+            steps_left: Cell::new(MOST_STEPS),
+        }
+    }
+
+    pub fn text(&self) -> &'t str {
+        self.text
+    }
+
+    fn written(&self, origin: usize, node: AnyNode<'_>) -> &'t str {
+        Range::of(origin, node.span()).text(self.text)
+    }
+
+    pub fn add_table(&mut self, outer: Option<usize>, is_module: bool) -> usize {
+        self.tables.push(Table {
+            names: Vec::new(),
+            globs: Vec::new(),
+            outer,
+            is_module,
+        });
+        self.tables.len() - 1
+    }
+
+    /// Adds the items of a list, with all that they hold outside bodies.
+    pub fn add_items(&mut self, list: AnyNode<'_>, origin: usize, table: usize) {
+        let mut pending = vec![(list, table, table)];
+        while let Some((list, table, around)) = pending.pop() {
+            let mut index = 0;
+            while let Some(item) = list.children().get(index) {
+                index += 1;
+                if let Some((list, table, around)) = self.add_item(item, origin, table, around) {
+                    pending.push((list, table, around));
+                }
+            }
+        }
+    }
+
+    /// What it returns is a list of items inside, the table for them, and that in which their paths start.
+    fn add_item<'a>(
+        &mut self,
+        item: AnyNode<'a>,
+        origin: usize,
+        table: usize,
+        around: usize,
+    ) -> Option<(AnyNode<'a>, usize, usize)> {
+        let node = declaration(item)?;
+        let form = node.form();
+        let kind = match form {
+            Form::Module => Kind::Module,
+            Form::Struct | Form::TupleStruct | Form::Enum | Form::Trait | Form::TypeAlias => {
+                Kind::Type
+            }
+            Form::MacroRules => Kind::Macro,
+            Form::Function | Form::Const | Form::Static | Form::Ghost => Kind::Value,
+            Form::ExternCrate => Kind::Module,
+            Form::Use => {
+                self.add_imports(child(node, 0)?, origin, table);
+                return None;
+            }
+            Form::Extern => return Some((child(node, 1)?, table, around)),
+            Form::Impl => {
+                let has_trait = !is_absent(child(node, 3)?);
+                let self_type = child(node, if has_trait { 3 } else { 2 })?;
+                let members = self.add_table(None, false);
+                self.implementations.push(Implementation {
+                    around,
+                    self_type: self.path_of(self_type, origin),
+                    members,
+                    has_trait,
+                });
+                return Some((child(node, 6)?, members, around));
+            }
+            _ => return None,
+        };
+
+        let inside = match form {
+            Form::Module if !is_absent(child(node, 1)?) => Some(self.add_table(Some(table), true)),
+            Form::Struct | Form::Enum | Form::Trait => Some(self.add_table(None, false)),
+            _ => None,
+        };
+        self.add_name(
+            table,
+            child(node, name_position(form))?,
+            origin,
+            kind,
+            inside,
+        );
+        let inside = inside?;
+        match form {
+            Form::Struct => self.add_fields(child(node, 3)?, origin, inside),
+            Form::Enum => self.add_variants(child(node, 3)?, origin, inside),
+            Form::Module => return Some((child(node, 1)?, inside, inside)),
+            _ => return Some((child(node, 4)?, inside, around)),
+        }
+        None
+    }
+
+    fn add_name(
+        &mut self,
+        table: usize,
+        name: AnyNode<'_>,
+        origin: usize,
+        kind: Kind,
+        inside: Option<usize>,
+    ) {
+        let text = String::from(self.written(origin, name));
+        self.tables[table].names.push(Name {
+            text,
+            range: Range::of(origin, name.span()),
+            kind,
+            inside,
+            path: Vec::new(),
+        });
+    }
+
+    fn add_fields(&mut self, fields: AnyNode<'_>, origin: usize, table: usize) {
+        let mut index = 0;
+        while let Some(field) = fields.children().get(index) {
+            index += 1;
+            let position = match field.form() {
+                Form::Field => 3,
+                Form::GhostField => 2,
+                _ => continue,
+            };
+            if let Some(name) = child(field, position)
+                && !is_absent(name)
+            {
+                self.add_name(table, name, origin, Kind::Field, None);
+            }
+        }
+    }
+
+    fn add_variants(&mut self, variants: AnyNode<'_>, origin: usize, table: usize) {
+        let mut index = 0;
+        while let Some(variant) = variants.children().get(index) {
+            index += 1;
+            if let (Some(name), Some(fields)) = (child(variant, 1), child(variant, 2)) {
+                let inside = self.add_table(None, false);
+                self.add_fields(fields, origin, inside);
+                self.add_name(table, name, origin, Kind::Value, Some(inside));
+            }
+        }
+    }
+
+    fn add_imports(&mut self, import: AnyNode<'_>, origin: usize, table: usize) {
+        let mut pending = vec![(import, Vec::<String>::new())];
+        while let Some((import, mut path)) = pending.pop() {
+            match import.form() {
+                Form::ImportPath => {
+                    if let (Some(name), Some(rest)) = (child(import, 0), child(import, 1)) {
+                        path.push(String::from(self.written(origin, name)));
+                        pending.push((rest, path));
+                    }
+                }
+                Form::ImportGroup => {
+                    let mut index = 0;
+                    while let Some(member) = import.children().get(index) {
+                        pending.push((member, path.clone()));
+                        index += 1;
+                    }
+                }
+                _ if import.token() == TokenKind::Star => self.tables[table].globs.push(path),
+                form => {
+                    let (name, alias) = if form == Form::ImportAs {
+                        (child(import, 0).unwrap_or(import), child(import, 1))
+                    } else {
+                        (import, None)
+                    };
+                    let written = self.written(origin, name);
+                    // `use a::{self}` gives the name `a`.
+                    if written != "self" || path.is_empty() {
+                        path.push(String::from(written));
+                    }
+                    let shown = alias.unwrap_or(name);
+                    let text = match alias {
+                        Some(alias) => String::from(self.written(origin, alias)),
+                        None => path[path.len() - 1].clone(),
+                    };
+                    self.tables[table].names.push(Name {
+                        text,
+                        range: Range::of(origin, shown.span()),
+                        kind: Kind::Import,
+                        inside: None,
+                        path,
+                    });
+                }
+            }
+        }
+    }
+
+    /// The names of a path or a type. It is empty for any other type, and for a path from a `<T>`.
+    pub fn path_of(&self, node: AnyNode<'_>, origin: usize) -> Vec<String> {
+        let mut path = Vec::new();
+        match node.form() {
+            Form::Token => path.push(String::from(self.written(origin, node))),
+            Form::Path => {
+                let mut index = 0;
+                while let Some(segment) = node.children().get(index) {
+                    index += 1;
+                    let name = match segment.form() {
+                        Form::Token => segment,
+                        Form::Segment => child(segment, 0).unwrap_or(segment),
+                        Form::Absent => continue,
+                        _ => return Vec::new(),
+                    };
+                    path.push(String::from(self.written(origin, name)));
+                }
+            }
+            _ => {}
+        }
+        path
+    }
+
+    // ---- Searches
+
+    /// The name that is written here, if it is an item's, a member's or an import's.
+    pub fn name_at(&self, range: Range) -> Option<(usize, &Name)> {
+        for table in 0..self.tables.len() {
+            for name in &self.tables[table].names {
+                if name.range == range {
+                    return Some((table, name));
+                }
+            }
+        }
+        None
+    }
+
+    /// The same for the table that a module, a trait or a type at this place has.
+    pub fn inside_of(&self, name: Range) -> Option<usize> {
+        self.name_at(name)?.1.inside
+    }
+
+    /// Where a path leads that starts in this table, or in one around it.
+    pub fn find(&self, table: usize, path: &[String], want: Want) -> Option<&Name> {
+        self.find_path(table, path, want, MOST_FOLLOWED)
+    }
+
+    fn find_path(&self, table: usize, path: &[String], want: Want, left: usize) -> Option<&Name> {
+        let left = left.checked_sub(1)?;
+        let (first, rest) = path.split_first()?;
+        let mut holder = match first.as_str() {
+            "self" | "super" => {
+                let mut module = self.module_of(table);
+                let mut rest = rest;
+                if first.as_str() == "super" {
+                    module = self.module_of(self.tables[module].outer?);
+                }
+                while rest.len() > 1 && rest[0].as_str() == "super" {
+                    module = self.module_of(self.tables[module].outer?);
+                    rest = &rest[1..];
+                }
+                let (first, rest) = rest.split_first()?;
+                let next = if rest.is_empty() { want } else { Want::Holder };
+                let found = self.find_in(module, first.as_str(), next, left)?;
+                return self.find_members(found, rest, want, left);
+            }
+            _ => {
+                let next = if rest.is_empty() { want } else { Want::Holder };
+                self.find_outward(table, first.as_str(), next, left)?
+            }
+        };
+        if holder.kind == Kind::Import {
+            holder = self
+                .followed(table, holder, Want::Holder, left)
+                .unwrap_or(holder);
+        }
+        self.find_members(holder, rest, want, left)
+    }
+
+    fn find_members<'s>(
+        &'s self,
+        mut holder: &'s Name,
+        path: &[String],
+        want: Want,
+        left: usize,
+    ) -> Option<&'s Name> {
+        for index in 0..path.len() {
+            let next = if index + 1 == path.len() {
+                want
+            } else {
+                Want::Holder
+            };
+            holder = self.find_member(holder, path[index].as_str(), next, left)?;
+        }
+        Some(holder)
+    }
+
+    /// The module that a table is in, or is.
+    fn module_of(&self, mut table: usize) -> usize {
+        while !self.tables[table].is_module
+            && let Some(outer) = self.tables[table].outer
+        {
+            table = outer;
+        }
+        table
+    }
+
+    fn find_outward(&self, table: usize, name: &str, want: Want, left: usize) -> Option<&Name> {
+        let mut table = table;
+        loop {
+            if let Some(found) = self.find_in(table, name, want, left) {
+                return Some(found);
+            }
+            // A macro is in scope in the modules inside too.
+            if self.tables[table].is_module && want != Want::Macro {
+                return None;
+            }
+            table = self.tables[table].outer?;
+        }
+    }
+
+    /// A name of this table alone, or one that a glob brings there.
+    fn find_in(&self, table: usize, name: &str, want: Want, left: usize) -> Option<&Name> {
+        self.steps_left.set(self.steps_left.get().checked_sub(1)?);
+        let mut found: Option<&Name> = None;
+        for it in &self.tables[table].names {
+            if it.text.as_str() == name && fits(it.kind, want) {
+                let is_better = match found {
+                    // A module is usually named before a `::`.
+                    Some(before) => before.kind == Kind::Module && want == Want::Any,
+                    None => true,
+                };
+                if is_better {
+                    found = Some(it);
+                }
+            }
+        }
+        if let Some(it) = found {
+            if it.kind == Kind::Import {
+                return Some(self.followed(table, it, want, left).unwrap_or(it));
+            }
+            return Some(it);
+        }
+
+        let left = left.checked_sub(1)?;
+        for glob in &self.tables[table].globs {
+            if let Some(module) = self.glob_module(table, glob.as_slice()) {
+                if module != table
+                    && let Some(found) = self.find_in(module, name, want, left)
+                {
+                    return Some(found);
+                }
+            } else if let Some(holder) = self.find_path(table, glob.as_slice(), Want::Holder, left)
+                && let Some(inside) = holder.inside
+                && inside != table
+                && let Some(found) = self.find_in(inside, name, want, left)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// The module of `use super::*`, which has no name there.
+    fn glob_module(&self, table: usize, path: &[String]) -> Option<usize> {
+        let mut module = self.module_of(table);
+        for it in path {
+            match it.as_str() {
+                "self" => {}
+                "super" => module = self.module_of(self.tables[module].outer?),
+                _ => return None,
+            }
+        }
+        Some(module)
+    }
+
+    /// What an import names, if that is in this file.
+    pub fn followed(&self, table: usize, import: &Name, want: Want, left: usize) -> Option<&Name> {
+        let left = left.checked_sub(1)?;
+        let path = import.path.as_slice();
+        // `use a;` would find itself.
+        if path.len() == 1 && path[0].as_str() == import.text.as_str() {
+            return None;
+        }
+        let found = self.find_path(table, path, want, left)?;
+        if found.range == import.range {
+            None
+        } else {
+            Some(found)
+        }
+    }
+
+    pub fn follow(&self, table: usize, import: &Name) -> Option<&Name> {
+        self.followed(table, import, Want::Any, MOST_FOLLOWED)
+    }
+
+    /// A member of a module, a type or a trait. An inherent impl goes before a trait's.
+    pub fn member(&self, holder: &Name, name: &str, want: Want) -> Option<&Name> {
+        self.find_member(holder, name, want, MOST_FOLLOWED)
+    }
+
+    fn find_member(&self, holder: &Name, name: &str, want: Want, left: usize) -> Option<&Name> {
+        let left = left.checked_sub(1)?;
+        if let Some(inside) = holder.inside
+            && let Some(found) = self.find_in(inside, name, want, left)
+        {
+            return Some(found);
+        }
+        if holder.kind != Kind::Type {
+            return None;
+        }
+        for has_trait in [false, true] {
+            for it in &self.implementations {
+                if it.has_trait == has_trait
+                    && let Some(found) = self.find_in(it.members, name, want, left)
+                    && let Some(ty) = self.find_path(
+                        it.around,
+                        it.self_type.as_slice(),
+                        Want::Holder,
+                        left,
+                    )
+                    && ty.range == holder.range
+                {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn fits(kind: Kind, want: Want) -> bool {
+    match want {
+        Want::Holder => matches!(kind, Kind::Module | Kind::Type | Kind::Import),
+        Want::Macro => matches!(kind, Kind::Macro | Kind::Import),
+        Want::Any => kind != Kind::Macro,
+    }
+}
+
+pub fn child(node: AnyNode<'_>, index: usize) -> Option<AnyNode<'_>> {
+    node.children().get(index)
+}
+
+pub fn is_absent(node: AnyNode<'_>) -> bool {
+    node.form() == Form::Absent
+}
+
+/// What comes after an item's attributes and modifiers.
+pub fn declaration(item: AnyNode<'_>) -> Option<AnyNode<'_>> {
+    if item.form() != Form::Item {
+        return None;
+    }
+    let parts = item.children();
+    parts.get(parts.len().checked_sub(1)?)
+}
+
+pub fn name_position(form: Form) -> usize {
+    if matches!(form, Form::Function | Form::Static) {
+        1
+    } else {
+        0
+    }
+}

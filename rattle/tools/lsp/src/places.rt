@@ -53,6 +53,25 @@ impl<'a> Places<'a> {
         ])
     }
 
+    /// The same for bytes of the text.
+    pub fn between(&self, start: usize, end: usize) -> Json {
+        Json::object(vec![("start", self.place(start)), ("end", self.place(end))])
+    }
+
+    /// The byte at a place of the protocol. One past a line's end is taken for that end.
+    pub fn offset(&self, place: &Json) -> Option<usize> {
+        let line = place.get("line")?.as_usize()?;
+        let mut units = place.get("character")?.as_usize()?;
+        let start = *self.lines.get(line)?;
+        for (index, it) in self.text[start..].char_indices() {
+            if units < it.len_utf16() || matches!(it, '\n' | '\r') {
+                return Some(start + index);
+            }
+            units -= it.len_utf16();
+        }
+        Some(self.text.len())
+    }
+
     pub fn whole(&self) -> Json {
         Json::object(vec![
             ("start", self.place(0)),
