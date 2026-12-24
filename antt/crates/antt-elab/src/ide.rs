@@ -487,8 +487,8 @@ impl FrontEnd for Surface {
         }
         Ok(files)
     }
-    /// On the list of a line `from m use a, b`, what `m` offers; elsewhere the names in scope, by an analysis of the text with a hole in place of what is being
-    /// written: `f x ` is no term yet, and `f x ?` is one.
+    /// On the list of a line `from m use a, b`, what `m` offers; behind `x.`, the fields of `x`; elsewhere the names in scope, by an analysis of the text with a
+    /// hole in place of what is being written: `f x ` is no term yet, and `f x ?` is one.
     fn names_to_write(&self, path: &str, text: &str, at: u32) -> Option<antt_ide::Offered> {
         let at = at as usize;
         let of_a_name = |c: &char| crate::token::is_name_char(*c) || matches!(c, '.' | '«' | '»');
@@ -497,9 +497,9 @@ impl FrontEnd for Surface {
         };
         let from = at - length(&mut text[..at].chars().rev());
         let written = antt_ide::Span::new(from, at);
-        // (a number, a projection from a term in parentheses, and what is to be a new name)
+        // (a number, and what is to be a new name)
         let before = text[..from].trim_end();
-        if text[from..at].starts_with(|c: char| c == '.' || c.is_ascii_digit())
+        if text[from..at].starts_with(|c: char| c.is_ascii_digit())
             || before.split_whitespace().next_back() == Some("as")
         {
             return None;
@@ -524,17 +524,54 @@ impl FrontEnd for Surface {
             return Some(antt_ide::Offered { written, names });
         }
         let until = at + length(&mut text[at..].chars());
-        // (`?ℓ0` is a hole where a term is read, and a blank where a level is, which has no holes)
-        let with_a_hole = format!("{}?ℓ0{}", &text[..from], &text[until..]);
-        let with_a_hole =
-            defined_at(&with_a_hole, from as u32, self.options.limits.stack).unwrap_or(with_a_hole);
-        let analysis = self.analysis_near(path, &with_a_hole, from as u32, false);
+        // (behind a dot, where a hole cannot stand, a label that is no field's: what refuses it knows those that are)
+        let dot = text[from..at].rfind('.').map(|it| from + it);
+        let with = |from: usize, it: &str| {
+            let with_it = format!("{}{it}{}", &text[..from], &text[until..]);
+            let with_it =
+                defined_at(&with_it, from as u32, self.options.limits.stack).unwrap_or(with_it);
+            self.analysis_near(path, &with_it, from as u32, false)
+        };
+        let analysis = match dot {
+            Some(dot) => with(dot, ".no-field-is-named-so"),
+            // (`?ℓ0` is a hole where a term is read, and a blank where a level is, which has no holes)
+            None => with(from, "?ℓ0"),
+        };
         // (a comment or a quoted text that holds the place holds the hole too)
         let next = (analysis.tokens).partition_point(|t| t.span.start <= from as u32);
         let quiet = |t: &Token| matches!(t.kind, TokenKind::Comment | TokenKind::String);
         let holding = analysis.tokens[..next].last();
         if holding.is_some_and(|t| quiet(t) && (from as u32) < t.span.end) {
             return None;
+        }
+        if let Some(dot) = dot {
+            let there = |analysis: &SurfaceAnalysis| {
+                let mut all = analysis.no_such_field.iter();
+                all.find_map(|(at, there)| match there {
+                    // (this refusal is of the whole projection, and those of a label are at the label)
+                    FieldsThere::Counted(count) if at.start <= dot as u32 => {
+                        Some(Some((0..*count).map(|k| k.to_string()).collect()))
+                    }
+                    FieldsThere::Named(fields) if at.start == dot as u32 => {
+                        Some(Some(fields.clone()))
+                    }
+                    FieldsThere::Numbered if at.start == dot as u32 => Some(None),
+                    _ => None,
+                })
+            };
+            let fields = match there(&analysis) {
+                Some(None) => there(&with(dot, &format!(".{TOO_GREAT}"))).flatten(),
+                told => told.flatten(),
+            };
+            if let Some(fields) = fields {
+                let names = (fields.into_iter().map(|it| (it, TokenKind::Projection))).collect();
+                let written = antt_ide::Span::new(dot + 1, at);
+                return Some(antt_ide::Offered { written, names });
+            }
+            // (a term in parentheses: no name of a module's or a type's item begins so)
+            if dot == from {
+                return None;
+            }
         }
         let mut names = analysis.names_at(from as u32);
         // (the name of what antt made itself, which no text can write)
@@ -639,6 +676,8 @@ pub struct SurfaceAnalysis {
     /// offset: a parenthesis hovers as the term it encloses (the syntax tree keeps no node for it)
     parens: Map<u32, (u32, u32)>,
     diagnostics: Vec<Diagnostic>,
+    /// the refused projections, each with what could stand behind its dot
+    no_such_field: Vec<(Span, FieldsThere)>,
     /// why the analysis could not begin or could not go on ([`Analysis::refused`])
     refused: Option<String>,
     /// each hole's span with its goals (several when it was elaborated in several branches of a
@@ -659,6 +698,45 @@ pub struct SurfaceAnalysis {
     /// [`Analysis::caught`]: what the check caught ([`session::Checked::all_caught`]). This is the road on which types are recorded for
     /// the editor, so a panic in the run that records them is heard here
     caught: Vec<antt_ide::Caught>,
+}
+
+/// What can be projected from a term.
+enum FieldsThere {
+    /// the fields of its record type that can be named there
+    Named(Vec<String>),
+    /// the components of its `×` type, whose number the refusal of a label does not say
+    Numbered,
+    /// so many components: said where [`TOO_GREAT`] was asked for
+    Counted(usize),
+}
+
+/// The number of no component of any `×` type.
+const TOO_GREAT: u32 = 999_999;
+
+impl FieldsThere {
+    /// Read off the refusal of a projection.
+    fn told_by(e: &crate::elab::error::ElabError) -> Option<FieldsThere> {
+        use crate::matter::type_mismatch::{FieldNamedBy, Finding};
+        let crate::matter::Matter::TypeMismatch(found) = e.message.matter()? else {
+            return None;
+        };
+        let named = |fields: &[crate::matter::NamedItem]| {
+            FieldsThere::Named(fields.iter().map(|it| it.spelled().to_owned()).collect())
+        };
+        match &**found {
+            Finding::RecordHasNoField { fields, .. }
+            | Finding::HasNoField {
+                fields,
+                named_by: FieldNamedBy::Projection,
+                ..
+            } => Some(named(fields)),
+            Finding::FieldNameAtAProduct { .. } => Some(FieldsThere::Numbered),
+            Finding::ProductHasFewerComponents { asked, has, .. } if *asked == TOO_GREAT => {
+                Some(FieldsThere::Counted(*has))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A module's source as an analysis read it.
@@ -1464,6 +1542,9 @@ fn analyze_in(
     let saved = decls.iter().filter(|d| d.errors.is_empty()).map(steps);
     let saved = saved.fold(0, u64::saturating_add) / 5;
     let long = [false, slow > saved.max(1_000_000)].map(|slow| slow || many > 5_000_000);
+    let no_such_field = (decls.iter().flat_map(|d| &d.errors))
+        .filter_map(|e| Some((e.span, FieldsThere::told_by(e)?)))
+        .collect();
     for (k, d) in decls.iter().enumerate() {
         // (where a part of the text was put aside, these errors may come from that alone, and are left out)
         let until = decls.get(k + 1).map_or(u32::MAX, |next| next.span.start);
@@ -2028,6 +2109,7 @@ fn analyze_in(
         smallest: Default::default(),
         parens,
         diagnostics,
+        no_such_field,
         refused,
         goals: goal_hovers.into_sorted().collect(),
         smallest_goal: Default::default(),
@@ -2073,6 +2155,7 @@ impl SurfaceAnalysis {
             nodes: Vec::new(),
             smallest: Default::default(),
             parens: Map::default(),
+            no_such_field: Vec::new(),
             diagnostics: vec![Diagnostic {
                 span: antt_ide::Span::visible(text, 0, 0),
                 severity: Severity::Error,
