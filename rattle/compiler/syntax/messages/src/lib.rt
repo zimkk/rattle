@@ -1,0 +1,74 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The wording of syntax errors, for the compiler and for editors.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+#![never_panics]
+
+use syntax::{Error, Feature, TokenKind};
+
+pub fn syntax_error(error: Error) -> String {
+    String::from(match error {
+        Error::Expected(kind) => return format!("expected {}", token_name(kind)),
+        Error::ExpectedExpression => "expected an expression",
+        Error::ExpectedFinally => "expected `finally`",
+        Error::ExpectedGroup => "expected a pair of brackets",
+        Error::ExpectedItem => "expected an item",
+        Error::ExpectedLineBreak => "antt text of several lines must start below its `{`",
+        Error::ExpectedPattern => "expected a pattern",
+        Error::ExpectedType => "expected a type",
+        Error::ContractWord(kind) => {
+            return format!(
+                "{} is a keyword in a `.rt` file, so it can't be a name",
+                token_name(kind)
+            );
+        }
+        Error::ChainedComparison => "comparisons can't be chained",
+        Error::AnttInMacro => "a macro can't write a contract here",
+        Error::UnclosedBrace => "this brace is never closed",
+        Error::UnendedItem => "this item has no `;` or braces at its end",
+        Error::UnknownCharacter => "no token starts with this character",
+        Error::ForbiddenCharacter => "a source file can't hold this character",
+
+        Error::TooLong => "this is too long once its macros are expanded",
+
+        Error::UnclosedComment => "this comment is never closed",
+        Error::Unsupported(Feature::Ellipsis) =>
+            "`...` isn't supported, in a variadic function or in a range",
+        Error::Unsupported(Feature::Keyword) => "this keyword isn't supported yet",
+        Error::Unsupported(Feature::RawName) =>
+            "`r#` can't come before this word; it is for keywords such as `type`",
+        Error::Unsupported(Feature::Union) => "unions aren't supported yet",
+    })
+}
+
+fn token_name(kind: TokenKind) -> &'static str {
+    match kind {
+        TokenKind::Identifier => "a name",
+        TokenKind::Quoted => "a string",
+        TokenKind::End => "the end of the body",
+        TokenKind::Const => "`const`",
+        TokenKind::Ensures => "`ensures`",
+        TokenKind::Fn => "`fn`",
+        TokenKind::Ghost => "`ghost`",
+        TokenKind::In => "`in`",
+        TokenKind::Requires => "`requires`",
+        TokenKind::OpenParen => "`(`",
+        TokenKind::CloseParen => "`)`",
+        TokenKind::OpenBracket => "`[`",
+        TokenKind::CloseBracket => "`]`",
+        TokenKind::OpenBrace => "`{`",
+        TokenKind::CloseBrace => "`}`",
+        TokenKind::Lt => "`<`",
+        TokenKind::Gt => "`>`",
+        TokenKind::Or => "`|`",
+        TokenKind::Eq => "`=`",
+        TokenKind::FatArrow => "`=>`",
+        TokenKind::Comma => "`,`",
+        TokenKind::Colon => "`:`",
+        TokenKind::Semicolon => "`;`",
+        _ => "another token",
+    }
+}

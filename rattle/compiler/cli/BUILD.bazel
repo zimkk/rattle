@@ -38,6 +38,7 @@ rattle_library(
         "//compiler/pool/parallel",
         "//compiler/resolve",
         "//compiler/syntax",
+        "//compiler/syntax/messages:syntax_messages",
         "//compiler/traits",
         "//library/alloc",
         "//library/global",

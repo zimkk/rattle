@@ -1,0 +1,253 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use lsp::{Json, Server};
+
+const URI: &str = "file:///a.rt";
+
+/// The parameters that name the document.
+fn document(members: Vec<(&str, Json)>) -> Json {
+    let mut all = vec![("uri", Json::text(URI))];
+    all.extend(members);
+    Json::object(vec![("textDocument", Json::object(all))])
+}
+
+fn send(server: &mut Server, message: Vec<(&str, Json)>) -> Vec<Json> {
+    let mut text = String::new();
+    Json::object(message).write(&mut text);
+    let mut answers = Vec::new();
+    for answer in server.answer(text.as_str()) {
+        answers.push(Json::parse(answer.as_str()).unwrap());
+    }
+    answers
+}
+
+fn request(server: &mut Server, method: &str, params: Json) -> Json {
+    let id = ("id", Json::number(7));
+    let mut answers = send(
+        server,
+        vec![id, ("method", Json::text(method)), ("params", params)],
+    );
+    assert_eq!(answers.len(), 1);
+    let answer = answers.remove(0);
+    assert_eq!(answer.get("id"), Some(&Json::number(7)));
+    answer
+}
+
+fn result(server: &mut Server, method: &str) -> Json {
+    let answer = request(server, method, document(Vec::new()));
+    answer.get("result").unwrap().clone()
+}
+
+fn error_code(server: &mut Server, method: &str) -> String {
+    let answer = request(server, method, document(Vec::new()));
+    written(answer.get("error").unwrap().get("code").unwrap())
+}
+
+fn started() -> Server {
+    let mut server = Server::new();
+    request(&mut server, "initialize", Json::Null);
+    server
+}
+
+fn written(value: &Json) -> String {
+    let mut text = String::new();
+    value.write(&mut text);
+    text
+}
+
+/// As `line:character-line:character`.
+fn range(value: &Json) -> String {
+    let mut text = String::new();
+    for end in ["start", "end"] {
+        let place = value.get(end).unwrap();
+        if end == "end" {
+            text.push('-');
+        }
+        text.push_str(written(place.get("line").unwrap()).as_str());
+        text.push(':');
+        text.push_str(written(place.get("character").unwrap()).as_str());
+    }
+    text
+}
+
+/// A line for each error that the server publishes.
+fn shown(answers: Vec<Json>) -> String {
+    assert_eq!(answers.len(), 1);
+    let params = answers[0].get("params").unwrap();
+    assert_eq!(params.get("uri").unwrap().as_str(), Some(URI));
+    let Some(Json::List(errors)) = params.get("diagnostics") else {
+        panic!("there are no diagnostics");
+    };
+    let mut text = String::new();
+    for error in errors {
+        text.push_str(range(error.get("range").unwrap()).as_str());
+        text.push(' ');
+        text.push_str(error.get("message").unwrap().as_str().unwrap());
+        text.push('\n');
+    }
+    text
+}
+
+fn open(server: &mut Server, text: &str) -> String {
+    let method = ("method", Json::text("textDocument/didOpen"));
+    let params = document(vec![("text", Json::text(text))]);
+    shown(send(server, vec![method, ("params", params)]))
+}
+
+fn change(server: &mut Server, text: &str) -> String {
+    let change = Json::object(vec![("text", Json::text(text))]);
+    let Json::Object(mut params) = document(Vec::new()) else {
+        panic!("this isn't an object");
+    };
+    params.push((String::from("contentChanges"), Json::List(vec![change])));
+    let method = ("method", Json::text("textDocument/didChange"));
+    shown(send(server, vec![method, ("params", Json::Object(params))]))
+}
+
+/// A line for each symbol, with those in it below and further in.
+fn listed(symbols: &Json, depth: usize, out: &mut String) {
+    let Json::List(symbols) = symbols else {
+        panic!("this isn't a list");
+    };
+    for symbol in symbols {
+        for _ in 0..depth {
+            out.push_str("  ");
+        }
+        let chosen = range(symbol.get("selectionRange").unwrap());
+        out.push_str(symbol.get("name").unwrap().as_str().unwrap());
+        out.push_str(&format!(" {} {chosen}\n", written(symbol.get("kind").unwrap())));
+        listed(symbol.get("children").unwrap(), depth + 1, out);
+    }
+}
+
+#[test]
+fn errors_follow_the_text() {
+    let mut server = started();
+    let errors = open(
+        &mut server,
+        "fn a() { let = 1; }\nfn b() { let = 1; }\nstruct ;\n",
+    );
+    assert_eq!(
+        errors.as_str(),
+        "0:13-0:14 expected a pattern\n1:13-1:14 expected a pattern\n2:7-2:8 expected a name\n",
+    );
+    assert_eq!(change(&mut server, "fn a() {}\n").as_str(), "");
+
+    // Closing the file takes them away.
+    change(&mut server, "struct ;");
+    let method = ("method", Json::text("textDocument/didClose"));
+    let answers = send(&mut server, vec![method, ("params", document(Vec::new()))]);
+    assert_eq!(shown(answers).as_str(), "");
+    assert_eq!(error_code(&mut server, "textDocument/documentSymbol").as_str(), "-32602");
+}
+
+#[test]
+fn errors_show_in_items_in_blocks() {
+    let mut server = started();
+    let cases = [
+        "fn a() { mod m { fn b() { struct S; impl S { fn c() {\nlet = 1; } } } } }",
+        "const X: u8 = { fn f() {\nlet = 1; } 0 };",
+        "struct S { x: [u8; { fn f() {\nlet = 1; } 3 }] }",
+        "impl S { const X: u8 = { fn f() {\nlet = 1; } 0 }; }",
+        "fn a(x: [u8; { fn f() {\nlet = 1; } 3 }]) {}",
+    ];
+    for text in cases {
+        assert_eq!(open(&mut server, text).as_str(), "1:4-1:5 expected a pattern\n", "{text}");
+    }
+}
+
+#[test]
+fn places_count_utf_16() {
+    let mut server = started();
+    let errors = open(&mut server, "\r\nfn a() { \"é\u{1f600}\"; let = 1; }");
+    assert_eq!(errors.as_str(), "1:20-1:21 expected a pattern\n");
+}
+
+#[test]
+fn the_outline_nests() {
+    let mut server = started();
+    open(
+        &mut server,
+        "mod m { struct P { x: u8 } }
+enum E { A, B { y: u8 } }
+trait T { type U; fn f(&self); }
+impl<X>  T  for
+    P {}
+impl P { const C: u8 = 1; }
+extern \"C\" { fn g(); }
+static S: u8 = 1;
+",
+    );
+    let mut outline = String::new();
+    listed(
+        &result(&mut server, "textDocument/documentSymbol"),
+        0,
+        &mut outline,
+    );
+    assert_eq!(
+        outline.as_str(),
+        "m 2 0:4-0:5
+  P 23 0:15-0:16
+    x 8 0:19-0:20
+E 10 1:5-1:6
+  A 22 1:9-1:10
+  B 22 1:12-1:13
+    y 8 1:16-1:17
+T 11 2:6-2:7
+  U 26 2:15-2:16
+  f 6 2:21-2:22
+impl T for P 19 3:9-4:5
+impl P 19 5:5-5:6
+  C 14 5:15-5:16
+extern \"C\" 2 6:7-6:10
+  g 12 6:16-6:17
+S 14 7:7-7:8
+",
+    );
+}
+
+#[test]
+fn formatting_edits_the_whole_text() {
+    let mut server = started();
+    open(&mut server, "fn  a( ) {\n}");
+    let Json::List(edits) = result(&mut server, "textDocument/formatting") else {
+        panic!("this isn't a list");
+    };
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].get("newText").unwrap().as_str(), Some("fn a() {}\n"));
+    assert_eq!(range(edits[0].get("range").unwrap()).as_str(), "0:0-1:1");
+
+    change(&mut server, "fn a() {}\n");
+    assert_eq!(result(&mut server, "textDocument/formatting"), Json::List(Vec::new()));
+    change(&mut server, "fn a( {}\n");
+    assert_eq!(result(&mut server, "textDocument/formatting"), Json::Null);
+}
+
+#[test]
+fn it_follows_the_protocol() {
+    let mut server = Server::new();
+    assert_eq!(error_code(&mut server, "textDocument/formatting").as_str(), "-32002");
+    let capabilities = request(&mut server, "initialize", Json::Null);
+    assert!(capabilities.get("result").unwrap().get("capabilities").is_some());
+    assert_eq!(error_code(&mut server, "initialize").as_str(), "-32601");
+    assert_eq!(error_code(&mut server, "textDocument/hover").as_str(), "-32601");
+
+    // An unknown notification has no answer, and neither has an answer.
+    assert!(send(&mut server, vec![("method", Json::text("$/setTrace"))]).is_empty());
+    assert!(send(&mut server, vec![("id", Json::number(1)), ("result", Json::Null)]).is_empty());
+    assert_eq!(server.answer("{").len(), 1);
+
+    assert!(request(&mut server, "shutdown", Json::Null).get("result").is_some());
+    assert!(server.was_shut_down() && !server.has_exited());
+    assert_eq!(error_code(&mut server, "textDocument/formatting").as_str(), "-32600");
+    send(&mut server, vec![("method", Json::text("exit"))]);
+    assert!(server.has_exited());
+}
+
+#[test]
+fn it_may_exit_at_once() {
+    let mut server = Server::new();
+    send(&mut server, vec![("method", Json::text("exit"))]);
+    assert!(server.has_exited() && !server.was_shut_down());
+}

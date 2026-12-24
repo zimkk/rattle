@@ -1,0 +1,276 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the server answers.
+
+use crate::places::Places;
+use crate::{Json, errors, outline};
+use base::SourceFile;
+
+const PARSE_ERROR: &str = "-32700";
+const INVALID_REQUEST: &str = "-32600";
+const METHOD_NOT_FOUND: &str = "-32601";
+const INVALID_PARAMS: &str = "-32602";
+const NOT_INITIALIZED: &str = "-32002";
+const REQUEST_FAILED: &str = "-32803";
+
+type Failure = (&'static str, String);
+
+struct Document {
+    uri: String,
+    text: SourceFile,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Started,
+    Initialized,
+    ShutDown,
+    /// The client asked it to exit.
+    Exited,
+}
+
+pub struct Server {
+    state: State,
+    was_shut_down: bool,
+    documents: Vec<Document>,
+}
+
+impl Server {
+    pub fn new() -> Self {
+        Server {
+            state: State::Started,
+            was_shut_down: false,
+            documents: Vec::new(),
+        }
+    }
+
+    pub fn has_exited(&self) -> bool {
+        self.state == State::Exited
+    }
+
+    /// The protocol has a server that was told to exit without a `shutdown` fail.
+    pub fn was_shut_down(&self) -> bool {
+        self.was_shut_down
+    }
+
+    /// The messages to send after this one, in order.
+    pub fn answer(&mut self, message: &str) -> Vec<String> {
+        let Some(message) = Json::parse(message) else {
+            return vec![failure(&Json::Null, (PARSE_ERROR, String::from("this isn't JSON")))];
+        };
+        let (id, method) = (
+            message.get("id"),
+            message.get("method").and_then(Json::as_str),
+        );
+        let nothing = Json::Null;
+        let params = message.get("params").unwrap_or(&nothing);
+        match (id, method) {
+            (Some(id), Some(method)) => vec![
+                match self.request(method, params) {
+                    Ok(result) => reply(id, ("result", result)),
+                    Err(error) => failure(id, error),
+                },
+            ],
+            (None, Some(method)) => self.notification(method, params),
+            // (an answer, but the server asks nothing)
+            (Some(_), None) => Vec::new(),
+            (None, None) => vec![
+                failure(
+                    &Json::Null,
+                    (INVALID_REQUEST, String::from("this message has no method")),
+                ),
+            ],
+        }
+    }
+
+    fn request(&mut self, method: &str, params: &Json) -> Result<Json, Failure> {
+        match (self.state, method) {
+            (State::Started, "initialize") => {
+                self.state = State::Initialized;
+                return Ok(capabilities());
+            }
+            (State::Started, _) => {
+                return Err((
+                    NOT_INITIALIZED,
+                    String::from("`initialize` has to come first"),
+                ));
+            }
+            (State::Initialized, _) => {}
+            _ => return Err((INVALID_REQUEST, String::from("the server was shut down"))),
+        }
+        match method {
+            "shutdown" => {
+                self.state = State::ShutDown;
+                self.was_shut_down = true;
+                Ok(Json::Null)
+            }
+            "textDocument/documentSymbol" => {
+                let source = self.document(params)?;
+                let file = syntax::parse_borrowed(source);
+                Ok(outline::outline(source.as_str(), &file))
+            }
+            "textDocument/formatting" => formatted(self.document(params)?),
+            _ => Err((
+                METHOD_NOT_FOUND,
+                format!("the server doesn't know `{method}`"),
+            )),
+        }
+    }
+
+    fn notification(&mut self, method: &str, params: &Json) -> Vec<String> {
+        if method == "exit" {
+            self.state = State::Exited;
+        }
+        if self.state != State::Initialized {
+            return Vec::new();
+        }
+        let Some(uri) = uri_in(params) else {
+            return Vec::new();
+        };
+        let text = match method {
+            "textDocument/didOpen" => params
+                .get("textDocument")
+                .and_then(|document| document.get("text")),
+            // Each change has the whole text, as the server asked for.
+            "textDocument/didChange" => match params.get("contentChanges") {
+                Some(Json::List(changes)) => changes.last().and_then(|change| change.get("text")),
+                _ => None,
+            },
+            "textDocument/didClose" => {
+                self.close(uri);
+                return vec![published(uri, Vec::new())];
+            }
+            _ => None,
+        };
+        match text.and_then(Json::as_str) {
+            Some(text) => vec![self.open(uri, text)],
+            None => Vec::new(),
+        }
+    }
+
+    fn open(&mut self, uri: &str, text: &str) -> String {
+        self.close(uri);
+        let Ok(source) = SourceFile::new(String::from(text)) else {
+            let place = Places::new("").whole();
+            return published(uri, vec![diagnostic(place, "this file is too large")]);
+        };
+
+        let mut diagnostics = Vec::new();
+        let places = Places::new(source.as_str());
+        for (origin, span, error) in errors::errors_in(&syntax::parse_borrowed(&source)) {
+            let message = syntax_messages::syntax_error(error);
+            diagnostics.push(diagnostic(places.range(origin, span), message.as_str()));
+        }
+        self.documents.push(Document {
+            uri: String::from(uri),
+            text: source,
+        });
+        published(uri, diagnostics)
+    }
+
+    fn close(&mut self, uri: &str) {
+        self.documents
+            .retain(|document| document.uri.as_str() != uri);
+    }
+
+    fn document(&self, params: &Json) -> Result<&SourceFile, Failure> {
+        let uri = uri_in(params).unwrap_or("");
+        for document in &self.documents {
+            if document.uri.as_str() == uri {
+                return Ok(&document.text);
+            }
+        }
+        Err((INVALID_PARAMS, format!("`{uri}` isn't open")))
+    }
+}
+
+fn uri_in(params: &Json) -> Option<&str> {
+    params.get("textDocument")?.get("uri")?.as_str()
+}
+
+fn capabilities() -> Json {
+    let sync = Json::object(vec![
+        ("openClose", Json::Bool(true)),
+        // The whole text.
+        ("change", Json::number(1)),
+    ]);
+    let capabilities = Json::object(vec![
+        ("textDocumentSync", sync),
+        ("documentSymbolProvider", Json::Bool(true)),
+        ("documentFormattingProvider", Json::Bool(true)),
+    ]);
+    Json::object(vec![
+        ("capabilities", capabilities),
+        ("serverInfo", Json::object(vec![("name", Json::text("rattle_lsp"))])),
+    ])
+}
+
+/// An edit of the whole text, or none if it is laid out already. A text with a syntax error is left as
+/// it is, with no message, since the error is shown already.
+fn formatted(source: &SourceFile) -> Result<Json, Failure> {
+    let edits = match format::format(source) {
+        Ok(output) if output.as_str() == source.as_str() => Vec::new(),
+        Ok(output) => vec![
+            Json::object(vec![
+                ("range", Places::new(source.as_str()).whole()),
+                ("newText", Json::text(output.as_str())),
+            ]),
+        ],
+        Err(format::Error::Syntax { .. }) => return Ok(Json::Null),
+        Err(format::Error::OutputTooLarge) => {
+            return Err((
+                REQUEST_FAILED,
+                String::from("the file would become too large"),
+            ));
+        }
+        Err(format::Error::WouldChangeProgram) => {
+            return Err((
+                REQUEST_FAILED,
+                String::from("formatting would change the program"),
+            ));
+        }
+    };
+    Ok(Json::List(edits))
+}
+
+fn diagnostic(range: Json, message: &str) -> Json {
+    Json::object(vec![
+        ("range", range),
+        // An error.
+        ("severity", Json::number(1)),
+        ("source", Json::text("rattle")),
+        ("message", Json::text(message)),
+    ])
+}
+
+fn published(uri: &str, diagnostics: Vec<Json>) -> String {
+    let params = Json::object(vec![
+        ("uri", Json::text(uri)),
+        ("diagnostics", Json::List(diagnostics)),
+    ]);
+    message(vec![
+        ("method", Json::text("textDocument/publishDiagnostics")),
+        ("params", params),
+    ])
+}
+
+fn failure(id: &Json, (code, why): Failure) -> String {
+    let error = Json::object(vec![
+        ("code", Json::Number(String::from(code))),
+        ("message", Json::Text(why)),
+    ]);
+    reply(id, ("error", error))
+}
+
+fn reply(id: &Json, answer: (&str, Json)) -> String {
+    message(vec![("id", id.clone()), answer])
+}
+
+fn message(members: Vec<(&str, Json)>) -> String {
+    let mut all = vec![("jsonrpc", Json::text("2.0"))];
+    all.extend(members);
+    let mut text = String::new();
+    Json::object(all).write(&mut text);
+    text
+}

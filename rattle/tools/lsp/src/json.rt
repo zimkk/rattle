@@ -1,0 +1,299 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! JSON, as far as the protocol needs it.
+
+/// How deep a text may nest. The protocol's messages nest far less.
+const MOST_NESTED: usize = 100;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    /// As it is written.
+    Number(String),
+    Text(String),
+    List(Vec<Json>),
+    /// The members, in order.
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    pub fn text(text: &str) -> Json {
+        Json::Text(String::from(text))
+    }
+
+    pub fn number(number: usize) -> Json {
+        Json::Number(format!("{number}"))
+    }
+
+    pub fn object(members: Vec<(&str, Json)>) -> Json {
+        let mut owned = Vec::new();
+        for (name, value) in members {
+            owned.push((String::from(name), value));
+        }
+        Json::Object(owned)
+    }
+
+    /// It is `None` unless this is all of one value.
+    pub fn parse(text: &str) -> Option<Json> {
+        let mut reader = Reader { text, position: 0 };
+        let value = reader.value(0)?;
+        reader.skip_space();
+        if reader.position == text.len() {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Json> {
+        if let Json::Object(members) = self {
+            for (member, value) in members {
+                if member.as_str() == name {
+                    return Some(value);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Text(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn write(&self, out: &mut String) {
+        match self {
+            Json::Null => out.push_str("null"),
+            Json::Bool(true) => out.push_str("true"),
+            Json::Bool(false) => out.push_str("false"),
+            Json::Number(digits) => out.push_str(digits.as_str()),
+            Json::Text(text) => write_text(text.as_str(), out),
+            Json::List(values) => {
+                out.push('[');
+                for index in 0..values.len() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    values[index].write(out);
+                }
+                out.push(']');
+            }
+            Json::Object(members) => {
+                out.push('{');
+                for index in 0..members.len() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    write_text(members[index].0.as_str(), out);
+                    out.push(':');
+                    members[index].1.write(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
+fn write_text(text: &str, out: &mut String) {
+    out.push('"');
+    for it in text.chars() {
+        match it {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            it if it < ' ' => out.push_str(&format!("\\u{:04x}", it as u32)),
+            it => out.push(it),
+        }
+    }
+    out.push('"');
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    position: usize,
+}
+
+impl Reader<'_> {
+    /// It is 0 at the end.
+    fn peek(&self) -> u8 {
+        match self.text.as_bytes().get(self.position) {
+            Some(byte) => *byte,
+            None => 0,
+        }
+    }
+
+    fn skip_space(&mut self) {
+        while matches!(self.peek(), b' ' | b'\n' | b'\r' | b'\t') {
+            self.position += 1;
+        }
+    }
+
+    fn eat(&mut self, word: &str) -> bool {
+        let is_next = self.text.as_bytes()[self.position..].starts_with(word.as_bytes());
+        if is_next {
+            self.position += word.len();
+        }
+        is_next
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Json> {
+        if depth > MOST_NESTED {
+            return None;
+        }
+        self.skip_space();
+        match self.peek() {
+            b'"' => Some(Json::Text(self.string()?)),
+            b'[' => self.list(depth),
+            b'{' => self.object(depth),
+            b'-' | b'0'..=b'9' => self.number(),
+            _ if self.eat("null") => Some(Json::Null),
+            _ if self.eat("true") => Some(Json::Bool(true)),
+            _ if self.eat("false") => Some(Json::Bool(false)),
+            _ => None,
+        }
+    }
+
+    fn list(&mut self, depth: usize) -> Option<Json> {
+        let mut values = Vec::new();
+        self.position += 1;
+        self.skip_space();
+        if self.eat("]") {
+            return Some(Json::List(values));
+        }
+        loop {
+            values.push(self.value(depth + 1)?);
+            self.skip_space();
+            if self.eat("]") {
+                return Some(Json::List(values));
+            }
+            if !self.eat(",") {
+                return None;
+            }
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> Option<Json> {
+        let mut members = Vec::new();
+        self.position += 1;
+        self.skip_space();
+        if self.eat("}") {
+            return Some(Json::Object(members));
+        }
+        loop {
+            self.skip_space();
+            if self.peek() != b'"' {
+                return None;
+            }
+            let name = self.string()?;
+            self.skip_space();
+            if !self.eat(":") {
+                return None;
+            }
+            members.push((name, self.value(depth + 1)?));
+            self.skip_space();
+            if self.eat("}") {
+                return Some(Json::Object(members));
+            }
+            if !self.eat(",") {
+                return None;
+            }
+        }
+    }
+
+    fn digits(&mut self) -> bool {
+        let start = self.position;
+        while self.peek().is_ascii_digit() {
+            self.position += 1;
+        }
+        self.position > start
+    }
+
+    fn number(&mut self) -> Option<Json> {
+        let start = self.position;
+        self.eat("-");
+        let whole = self.position;
+        if !self.digits()
+            || (self.position > whole + 1 && self.text.as_bytes()[whole] == b'0')
+            || (self.eat(".") && !self.digits())
+        {
+            return None;
+        }
+        if self.eat("e") || self.eat("E") {
+            if !self.eat("+") {
+                self.eat("-");
+            }
+            if !self.digits() {
+                return None;
+            }
+        }
+        Some(Json::Number(String::from(&self.text[start..self.position])))
+    }
+
+    /// The text of a string that starts here.
+    fn string(&mut self) -> Option<String> {
+        let mut out = String::new();
+        self.position += 1;
+        loop {
+            let start = self.position;
+            while !matches!(self.peek(), b'"' | b'\\' | 0..=0x1f) {
+                self.position += 1;
+            }
+            out.push_str(&self.text[start..self.position]);
+            if self.eat("\"") {
+                return Some(out);
+            }
+            if !self.eat("\\") {
+                return None;
+            }
+            out.push(self.escaped()?);
+        }
+    }
+
+    /// What follows a `\`.
+    fn escaped(&mut self) -> Option<char> {
+        let kind = self.peek();
+        self.position += 1;
+        Some(match kind {
+            b'"' => '"',
+            b'\\' => '\\',
+            b'/' => '/',
+            b'b' => '\u{8}',
+            b'f' => '\u{c}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => return self.escaped_unit(),
+            _ => return None,
+        })
+    }
+
+    /// Half of a pair that stands alone is read as U+FFFD.
+    fn escaped_unit(&mut self) -> Option<char> {
+        let high = self.four_digits()?;
+        if (0xd800..0xdc00).contains(&high) {
+            let after = self.position;
+            if self.eat("\\u") {
+                let low = self.four_digits()?;
+                if (0xdc00..0xe000).contains(&low) {
+                    return char::from_u32(0x10000 + (high - 0xd800) * 0x400 + (low - 0xdc00));
+                }
+                self.position = after;
+            }
+        }
+        Some(char::from_u32(high).unwrap_or('\u{fffd}'))
+    }
+
+    fn four_digits(&mut self) -> Option<u32> {
+        let mut number = 0;
+        for _ in 0..4 {
+            number = number * 16 + (self.peek() as char).to_digit(16)?;
+            self.position += 1;
+        }
+        Some(number)
+    }
+}

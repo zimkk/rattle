@@ -1,0 +1,72 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Every syntax error of a file, in its functions' bodies too.
+
+use base::Span;
+use syntax::{Error, File, InnerItem, ItemKind, Scratch, TokenBuf, Walk};
+
+/// An error, and what its span counts from.
+pub type Found = (u32, Span, Error);
+
+/// A body with an error has just that one, and what it holds isn't read.
+pub fn errors_in(file: &File<'_>) -> Vec<Found> {
+    let (mut scratch, mut found) = (Scratch::new(), Vec::new());
+    // The items in a body are parsed apart, and so are those in their bodies.
+    let mut inner = Vec::new();
+    in_file(file, 0, &mut scratch, &mut found, &mut inner);
+    while let Some((origin, tokens)) = inner.pop() {
+        match syntax::parse_expansion(tokens) {
+            Ok(item) => in_file(item.file(), origin, &mut scratch, &mut found, &mut inner),
+            Err(error) => found.push((origin, Span::new(0, 0), error)),
+        }
+    }
+    found.sort_by_key(|(origin, span, _)| origin + span.start());
+    found
+}
+
+fn in_file(
+    file: &File<'_>,
+    origin: u32,
+    scratch: &mut Scratch,
+    found: &mut Vec<Found>,
+    inner: &mut Vec<(u32, TokenBuf)>,
+) {
+    for (span, error) in file.errors() {
+        found.push((origin, *span, *error));
+    }
+    let has_items_in_constants = !file.items_in_constants().is_empty();
+    let mut walk = Walk::new(file.items(), ());
+    while let Some(item) = walk.next() {
+        match item.kind() {
+            ItemKind::Module {
+                items: Some(items),
+                ..
+            }
+            | ItemKind::Extern { items, .. } => walk.enter(items, ()),
+            ItemKind::Impl(it) => walk.enter(it.members(), ()),
+            ItemKind::Trait(it) => walk.enter(it.members(), ()),
+            ItemKind::Function(it) => {
+                if has_items_in_constants {
+                    push_items(item.inner_items(), origin, inner);
+                }
+                if let Some(text) = it.body() {
+                    let start = origin + text.span().start();
+                    match syntax::parse_body_text(text, scratch) {
+                        Ok(body) => push_items(body.items(), start, inner),
+                        Err((span, error)) => found.push((start, span, error)),
+                    }
+                }
+            }
+            _ if has_items_in_constants => push_items(item.inner_items(), origin, inner),
+            _ => {}
+        }
+    }
+}
+
+fn push_items(items: Vec<InnerItem<'_>>, origin: u32, inner: &mut Vec<(u32, TokenBuf)>) {
+    for item in items {
+        let start = origin + item.span().start();
+        inner.push((start, item.written().surrounded("", "")));
+    }
+}
