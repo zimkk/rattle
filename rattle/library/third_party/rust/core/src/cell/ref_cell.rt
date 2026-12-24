@@ -223,6 +223,20 @@ impl<'b, T> RefMut<'b, T> {
         RefMut { borrow, value: project_mut(unsafe { &mut *value }, f) }
     }
 
+    /// As `map`, if there is such a part. Otherwise it gives the borrow back.
+    pub fn filter_map<U, F: FnOnce(&mut T) -> Option<&mut U> + Unconditional>(
+        this: RefMut<'b, T>,
+        f: F,
+    ) -> Result<RefMut<'b, U>, RefMut<'b, T>> {
+        let borrow = this.borrow;
+        let value = &raw mut *this.value;
+        intrinsics::forget(this);
+        match part_or_whole_mut(unsafe { &mut *value }, f) {
+            Ok(value) => Ok(RefMut { borrow, value }),
+            Err(value) => Err(RefMut { borrow, value }),
+        }
+    }
+
     /// A borrow of each of two parts of the value. It panics if the cell has 2^31 writers.
     pub fn map_split<U, V, F: FnOnce(&mut T) -> (&mut U, &mut V) + Unconditional>(
         this: RefMut<'b, T>,
@@ -247,6 +261,16 @@ impl<'b, T> RefMut<'b, T> {
 
 fn project_mut<T, U, F: FnOnce(&mut T) -> &mut U + Unconditional>(value: &mut T, f: F) -> &mut U {
     f(value)
+}
+
+fn part_or_whole_mut<T, U, F: FnOnce(&mut T) -> Option<&mut U> + Unconditional>(
+    value: &mut T,
+    f: F,
+) -> Result<&mut U, &mut T> {
+    match f(value) {
+        Some(part) => Ok(part),
+        None => Err(value),
+    }
 }
 
 fn project_two<T, U, V, F: FnOnce(&mut T) -> (&mut U, &mut V) + Unconditional>(
