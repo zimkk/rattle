@@ -4074,17 +4074,60 @@ fn names_to_write_are_those_in_scope() {
     for line in [
         "f n = n -- ‸",
         "f n = {- ‸ -} n",
-        "f n = n.‸",
         "f n = (n).‸",
         "f n = 1‸",
         "use Prim.Axiom as ‸",
     ] {
-        let names = offered(line).map(|it| it.1).unwrap_or_default();
-        assert!(!names.iter().any(|it| it.starts_with("n.")), "{line}");
-        assert!(
-            line.contains("n.‸") || names.is_empty(),
-            "{line}: {names:?}"
+        assert_eq!(offered(line), None, "{line}");
+    }
+}
+
+/// Behind a dot the fields of the term before it are offered, in the record's order, and they stand in place of what is written behind the dot alone.
+#[test]
+fn fields_are_offered_behind_a_dot() {
+    let offered = |lines: &str| {
+        let src = format!(
+            "data ℕ : Type 0 where\n  zero : ℕ\n  suc : ℕ → ℕ\n\n\
+             record P (A : Type 0) : Type 0 where\n  pub fst : A\n  pub snd : ℕ\n\n\
+             record Q : Type 0 where\n  pub p : P ℕ\n  pub pair : ℕ × ℕ × ℕ\n\n\
+             c : P ℕ\nc = record {{ fst = zero; snd = zero }}\n\n{lines}\n"
         );
+        let at = src.find('‸').expect("a place") as u32;
+        let text = src.replace('‸', "");
+        let it = super::with_large_stack(move |_| {
+            let path = super::scratch_path().display().to_string();
+            let it = surface().names_to_write(&path, &text, at)?;
+            let written = text[it.written.start as usize..it.written.end as usize].to_owned();
+            Some((written, it.names))
+        })?;
+        Some((it.0, Vec::from_iter(it.1.into_iter().map(|it| it.0))))
+    };
+    for (lines, written, fields) in [
+        ("f : P ℕ → ℕ\nf x = x.‸", "", &["fst", "snd"][..]),
+        ("f : P ℕ → ℕ\nf x = suc x.s‸nd", "s", &["fst", "snd"]),
+        ("f : Q → ℕ\nf x = x.p.‸", "", &["fst", "snd"]),
+        ("f : Q → ℕ\nf x = (x.p).f‸", "f", &["fst", "snd"]),
+        ("f : Q → ℕ\nf x = suc (suc x.‸)", "", &["p", "pair"]),
+        ("f : Q → ℕ\nf x = x.pair.‸", "", &["0", "1", "2"]),
+        ("f : ℕ\nf = c.‸", "", &["fst", "snd"]),
+        ("f : (x : P ℕ) → x.‸", "", &["fst", "snd"]),
+    ] {
+        let (was, names) = offered(lines).expect(lines);
+        assert_eq!(
+            (&*was, &names[..]),
+            (
+                written,
+                &fields.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>()[..]
+            ),
+            "{lines}"
+        );
+    }
+    // (a number has none, and what stands before the dot may be a module)
+    for (term, name) in [("n", None), ("Prim", Some("Prim.Dec"))] {
+        let (written, names) = offered(&format!("f : ℕ → ℕ\nf n = {term}.‸")).expect(term);
+        assert_eq!(written, format!("{term}."));
+        let behind = names.iter().find(|it| it.starts_with(&written));
+        assert_eq!(behind.map(|it| &**it), name);
     }
 }
 
