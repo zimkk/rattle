@@ -83,7 +83,7 @@ The `rattle` executable checks these proofs itself, and it is not verified since
 | `examples/` | Larger verified programs, such as [a compiler](examples/exprc/README.md), [zlib](examples/zlib/README.md) and [a ray tracer](examples/ray_tracer/README.md) |
 | `tests/` | Compiler tests and [smaller verified programs](tests/programs/README.md) |
 | `docs/` | The guide, the threat model, and references for [macros](docs/MACROS.md) and handwritten proofs |
-| `tools/` | [The formatter](tools/format/README.md), [a tracer](tools/tracer/README.md) and other utilities |
+| `tools/` | [The formatter](tools/format/README.md), [a tracer](tools/tracer/README.md), [colors for VS Code](tools/vscode/README.md) and other utilities |
 | `bazel/`, `antt/` | Bazel rules and links to AnTT's libraries |
 | `third_party/` | Ported code, and the licenses of the projects that Rattle builds on |
 
