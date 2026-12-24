@@ -1,0 +1,706 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Where the name at a place is defined, in the same file.
+//!
+//! This walks down the tree to the place, and notes the variables and items that come into scope on the
+//! way. Without types, a field or a method is found only after `self`, or by a path or a literal.
+
+use crate::names::{Kind, Name, Names, Range, Want, child, declaration, is_absent, name_position};
+use base::SourceFile;
+use syntax::{AnyNode, File, Form, Scratch, TokenKind};
+
+/// How many bodies and items in them may nest. Each takes some stack.
+const MOST_NESTED: usize = 50;
+
+pub fn definition(source: &SourceFile, offset: usize) -> Option<Range> {
+    let text = source.as_str();
+    let word = word_at(text, offset)?;
+    let mut search = Search {
+        names: Names::new(text),
+        word,
+        scopes: Vec::new(),
+        self_type: None,
+        literal: None,
+        left: MOST_NESTED,
+    };
+    let file = syntax::parse_borrowed(source);
+    let module = search.names.add_table(None, true);
+    search.names.add_items(file.root(), 0, module);
+    search.scopes.push(Scope::Items(module));
+    let found = search.walk(file.root(), 0)?;
+    search.answer(found)
+}
+
+/// The name that has this offset in it, or ends there. It has a lifetime's or a label's `'`.
+fn word_at(text: &str, offset: usize) -> Option<Range> {
+    let offset = if text.get(offset..)?.starts_with('\'') {
+        offset + 1
+    } else {
+        offset
+    };
+    let (mut start, mut end) = (offset, offset);
+    for (index, it) in text.get(..offset)?.char_indices().rev() {
+        if !is_word(it) {
+            break;
+        }
+        start = index;
+    }
+    for it in text[offset..].chars() {
+        if !is_word(it) {
+            break;
+        }
+        end += it.len_utf8();
+    }
+    if start == end {
+        return None;
+    }
+    if text[..start].ends_with('\'') || text[..start].ends_with("r#") {
+        start -= if text[..start].ends_with('\'') { 1 } else { 2 };
+    }
+    Some(Range { start, end })
+}
+
+fn is_word(it: char) -> bool {
+    it == '_' || it.is_alphanumeric()
+}
+
+enum Scope {
+    /// Variables and labels. Where alternatives name the same one, the first counts.
+    Variables(Vec<Range>),
+    /// Generic parameters, which may stand before a `::`.
+    Parameters(Vec<Range>),
+    /// A module, or a block with items.
+    Items(usize),
+    /// An item in a body can't use the variables around it.
+    Wall,
+}
+
+/// What `Self` stands for.
+struct SelfType {
+    /// The table that its path starts in.
+    table: usize,
+    path: Vec<String>,
+    /// Where it is written.
+    range: Range,
+}
+
+/// What stands at the place.
+enum Found {
+    /// It declares a variable, or the like.
+    Variable(Range),
+    /// The last name of a path.
+    Path { before: Before, want: Want },
+    /// The name of a field, in a literal or a pattern of this path.
+    Field(Vec<String>),
+    /// A path in an import, up to the name.
+    Import(Vec<String>),
+}
+
+/// What comes before a name.
+enum Before {
+    Names(Vec<String>),
+    /// `self.`
+    Receiver,
+    /// Only its type would tell.
+    Unknown,
+}
+
+struct Search<'t> {
+    names: Names<'t>,
+    word: Range,
+    scopes: Vec<Scope>,
+    self_type: Option<SelfType>,
+    /// The path of the innermost literal or pattern with fields.
+    literal: Option<Vec<String>>,
+    left: usize,
+}
+
+impl Search<'_> {
+    // ---- The walk
+
+    fn is_in(&self, node: AnyNode<'_>, origin: usize) -> bool {
+        Range::of(origin, node.span()).has(self.word.start)
+    }
+
+    fn is_in_child(&self, node: AnyNode<'_>, index: usize, origin: usize) -> bool {
+        match child(node, index) {
+            Some(it) => self.is_in(it, origin),
+            None => false,
+        }
+    }
+
+    /// This goes from a node to the one below it that has the place, as long as there is one.
+    fn walk(&mut self, mut node: AnyNode<'_>, origin: usize) -> Option<Found> {
+        let (mut before, mut want) = (Before::Names(Vec::new()), Want::Any);
+        loop {
+            match node.form() {
+                Form::Attribute | Form::Clause => return None,
+                Form::Item => self.enter_item(declaration(node)?, origin),
+                Form::Function if self.is_in_child(node, 7, origin) => {
+                    return self.walk_body(node, origin);
+                }
+                Form::ItemStatement => return self.walk_inner_item(node, origin),
+                Form::Use => return self.walk_import(child(node, 0)?, origin),
+                Form::StructLiteral | Form::StructPattern => {
+                    let path = self.names.path_of(child(node, 0)?, origin);
+                    self.literal = Some(path);
+                }
+                Form::FieldValue | Form::FieldPattern if self.is_in_child(node, 0, origin) => {
+                    return Some(Found::Field(self.literal.take()?));
+                }
+                Form::Macro | Form::MacroItem | Form::MacroPattern | Form::MacroType
+                    if self.is_in_child(node, 1, origin) => {
+                    return self.walk_tokens(child(node, 1)?, origin);
+                }
+                Form::Token => return self.stop_at(node, origin, before, want),
+                _ => {}
+            }
+            self.enter_scope(node, origin);
+            let is_name = matches!(
+                node.form(),
+                Form::Segment | Form::FnSegment | Form::LevelFnSegment
+            ) && self.is_in_child(node, 0, origin);
+            if !is_name {
+                (before, want) = self.around_place(node, origin);
+            }
+            node = self.child_with_place(node, origin)?;
+        }
+    }
+
+    /// What comes before the child that has the place, and what that child may be.
+    fn around_place(&self, node: AnyNode<'_>, origin: usize) -> (Before, Want) {
+        let is_first = self.is_in_child(node, 0, origin);
+        match node.form() {
+            Form::Path => self.path_to_place(node, origin),
+            Form::Macro | Form::MacroItem | Form::MacroPattern | Form::MacroType => (
+                Before::Names(Vec::new()),
+                Want::Macro,
+            ),
+            Form::AssociatedType if is_first => (Before::Unknown, Want::Any),
+            Form::FieldAccess | Form::MethodCall if self.is_in_child(node, 1, origin) => {
+                let receiver = match child(node, 0) {
+                    Some(it) => self.names.path_of(it, origin),
+                    None => Vec::new(),
+                };
+                if receiver.len() == 1 && receiver[0].as_str() == "self" {
+                    (Before::Receiver, Want::Any)
+                } else {
+                    (Before::Unknown, Want::Any)
+                }
+            }
+            _ => (Before::Names(Vec::new()), Want::Any),
+        }
+    }
+
+    fn path_to_place(&self, path: AnyNode<'_>, origin: usize) -> (Before, Want) {
+        let (mut names, mut index) = (Vec::new(), 0);
+        while let Some(segment) = child(path, index) {
+            index += 1;
+            if self.is_in(segment, origin) {
+                let want = if child(path, index).is_some() {
+                    Want::Holder
+                } else {
+                    Want::Any
+                };
+                return (Before::Names(names), want);
+            }
+            match segment.form() {
+                Form::Absent => {}
+                Form::Token => names.extend(self.names.path_of(segment, origin)),
+                Form::Segment => {
+                    if let Some(name) = child(segment, 0) {
+                        names.extend(self.names.path_of(name, origin));
+                    }
+                }
+                _ => return (Before::Unknown, Want::Any),
+            }
+        }
+        (Before::Unknown, Want::Any)
+    }
+
+    fn child_with_place<'a>(&self, node: AnyNode<'a>, origin: usize) -> Option<AnyNode<'a>> {
+        let mut index = 0;
+        while let Some(it) = node.children().get(index) {
+            if self.is_in(it, origin) {
+                return Some(it);
+            }
+            index += 1;
+        }
+        None
+    }
+
+    fn stop_at(
+        &self,
+        token: AnyNode<'_>,
+        origin: usize,
+        before: Before,
+        want: Want,
+    ) -> Option<Found> {
+        if Range::of(origin, token.span()) != self.word {
+            return None;
+        }
+        for scope in &self.scopes {
+            if let Scope::Variables(names) | Scope::Parameters(names) = scope
+                && names.contains(&self.word)
+            {
+                return Some(Found::Variable(self.first_in(names.as_slice())?));
+            }
+        }
+        Some(Found::Path { before, want })
+    }
+
+    /// The first with the text at the place.
+    fn first_in(&self, names: &[Range]) -> Option<Range> {
+        for range in names {
+            if range.text(self.names.text()) == self.written() {
+                return Some(*range);
+            }
+        }
+        None
+    }
+
+    /// The arguments of a macro are tokens, so no variable that they declare is known.
+    fn walk_tokens(&self, arguments: AnyNode<'_>, origin: usize) -> Option<Found> {
+        let range = Range::of(origin, arguments.span());
+        let (text, mut position) = (range.text(self.names.text()), 0);
+        let mut tokens = Vec::new();
+        loop {
+            let (start, token) = syntax::token_after(text, position);
+            let (_, spelling) = token?;
+            position = start + spelling.len().max(1);
+            if range.start + start == self.word.start {
+                if spelling != self.written() {
+                    return None;
+                }
+                break;
+            }
+            if range.start + start > self.word.start {
+                return None;
+            }
+            tokens.push(spelling);
+        }
+
+        let next = match syntax::token_after(text, position).1 {
+            Some((_, spelling)) => spelling,
+            None => "",
+        };
+        let want = match next {
+            "::" => Want::Holder,
+            "!" => Want::Macro,
+            _ => Want::Any,
+        };
+        Some(Found::Path {
+            before: before_last(tokens.as_slice()),
+            want,
+        })
+    }
+
+    fn walk_body(&mut self, function: AnyNode<'_>, origin: usize) -> Option<Found> {
+        self.left = self.left.checked_sub(1)?;
+        self.enter_scope(function, origin);
+        let text = function.function_body()?;
+        let start = origin + text.span().start() as usize;
+        let body = syntax::parse_body_text(text, &mut Scratch::new()).ok()?;
+        // The root is a list of statements, as a block is.
+        self.enter_block(body.root(), start);
+        let next = self.child_with_place(body.root(), start)?;
+        self.walk(next, start)
+    }
+
+    fn walk_inner_item(&mut self, item: AnyNode<'_>, origin: usize) -> Option<Found> {
+        self.left = self.left.checked_sub(1)?;
+        self.scopes.push(Scope::Wall);
+        self.self_type = None;
+        let range = Range::of(origin, item.span());
+        let source = SourceFile::new(String::from(range.text(self.names.text()))).ok()?;
+        self.walk(syntax::parse_borrowed(&source).root(), range.start)
+    }
+
+    fn walk_import(&self, mut import: AnyNode<'_>, origin: usize) -> Option<Found> {
+        let mut path = Vec::new();
+        loop {
+            match import.form() {
+                Form::ImportPath => {
+                    path.extend(self.names.path_of(child(import, 0)?, origin));
+                    if self.is_in_child(import, 0, origin) {
+                        return Some(Found::Import(path));
+                    }
+                    import = child(import, 1)?;
+                }
+                Form::ImportGroup => import = self.child_with_place(import, origin)?,
+                Form::ImportAs => {
+                    self.child_with_place(import, origin)?;
+                    path.extend(self.names.path_of(child(import, 0)?, origin));
+                    return Some(Found::Import(path));
+                }
+                _ => {
+                    let name = self.names.path_of(import, origin);
+                    if path.is_empty() || name[0].as_str() != "self" {
+                        path.extend(name);
+                    }
+                    return Some(Found::Import(path));
+                }
+            }
+        }
+    }
+
+    // ---- Scopes
+
+    fn enter_item(&mut self, node: AnyNode<'_>, origin: usize) {
+        let form = node.form();
+        let name = child(node, name_position(form)).unwrap_or(node);
+        match form {
+            Form::Module => {
+                if let Some(inside) = self.names.inside_of(Range::of(origin, name.span())) {
+                    self.scopes.clear();
+                    self.scopes.push(Scope::Items(inside));
+                }
+            }
+            Form::Struct | Form::TupleStruct | Form::Enum | Form::Trait => {
+                self.set_self_type(name, origin);
+            }
+            Form::Impl => {
+                let ty = match child(node, 3) {
+                    Some(ty) if !is_absent(ty) => ty,
+                    _ => child(node, 2).unwrap_or(node),
+                };
+                self.set_self_type(ty, origin);
+            }
+            _ => {}
+        }
+    }
+
+    fn set_self_type(&mut self, ty: AnyNode<'_>, origin: usize) {
+        self.self_type = Some(SelfType {
+            table: self.table(),
+            path: self.names.path_of(ty, origin),
+            range: Range::of(origin, ty.span()),
+        });
+    }
+
+    /// The innermost one. The file's own is always there.
+    fn table(&self) -> usize {
+        for scope in self.scopes.iter().rev() {
+            if let Scope::Items(table) = scope {
+                return *table;
+            }
+        }
+        0
+    }
+
+    /// Adds what a node declares for the place, which is somewhere in it.
+    fn enter_scope(&mut self, node: AnyNode<'_>, origin: usize) {
+        let (mut parameters, mut names) = (Vec::new(), Vec::new());
+        match node.form() {
+            Form::Block => return self.enter_block(node, origin),
+            Form::Function => {
+                add_parameters(node, 2, origin, &mut parameters);
+                self.add_patterns(node, 3, origin, &mut names);
+            }
+            Form::Struct | Form::TupleStruct | Form::Enum | Form::Trait | Form::TypeAlias => {
+                add_parameters(node, 1, origin, &mut parameters);
+            }
+            Form::Impl | Form::FnType | Form::Predicate => {
+                add_parameters(node, 0, origin, &mut parameters);
+            }
+            Form::LevelFnSegment | Form::TraitBound => {
+                add_parameters(node, 1, origin, &mut parameters);
+            }
+            Form::Closure => self.add_patterns(node, 1, origin, &mut names),
+            Form::Arm => {
+                self.add_patterns(node, 0, origin, &mut names);
+                self.scopes.push(Scope::Variables(names));
+                return self.enter_tests(node, 1, origin);
+            }
+            Form::If => {
+                if !self.is_in_child(node, 2, origin) {
+                    self.enter_tests(node, 0, origin);
+                }
+                return;
+            }
+            Form::While => {
+                add_label(node, origin, &mut names);
+                self.scopes.push(Scope::Variables(names));
+                return self.enter_tests(node, 1, origin);
+            }
+            Form::For => {
+                add_label(node, origin, &mut names);
+                if !self.is_in_child(node, 2, origin) {
+                    self.add_patterns(node, 1, origin, &mut names);
+                }
+            }
+            Form::Loop | Form::Labeled => add_label(node, origin, &mut names),
+            _ => return,
+        }
+        self.scopes.push(Scope::Parameters(parameters));
+        self.scopes.push(Scope::Variables(names));
+    }
+
+    /// The variables of the statements before the place, and the items of them all.
+    fn enter_block(&mut self, block: AnyNode<'_>, origin: usize) {
+        self.enter_block_items(block, origin);
+        let mut index = 0;
+        while let Some(statement) = block.children().get(index) {
+            index += 1;
+            let range = Range::of(origin, statement.span());
+            if range.start > self.word.start {
+                break;
+            }
+            // A variable isn't in scope in its own value.
+            if statement.form() == Form::LetStatement
+                && (range.end <= self.word.start || self.is_in_child(statement, 0, origin))
+            {
+                let mut names = Vec::new();
+                self.add_patterns(statement, 0, origin, &mut names);
+                self.scopes.push(Scope::Variables(names));
+            }
+        }
+    }
+
+    fn enter_block_items(&mut self, block: AnyNode<'_>, origin: usize) {
+        let (mut table, mut index) = (None, 0);
+        while let Some(statement) = block.children().get(index) {
+            index += 1;
+            if statement.form() != Form::ItemStatement {
+                continue;
+            }
+            let table = match table {
+                Some(table) => table,
+                None => {
+                    let added = self.names.add_table(Some(self.table()), false);
+                    table = Some(added);
+                    self.scopes.push(Scope::Items(added));
+                    added
+                }
+            };
+            let range = Range::of(origin, statement.span());
+            if let Ok(source) = &SourceFile::new(String::from(range.text(self.names.text()))) {
+                let file: File<'_> = syntax::parse_borrowed(source);
+                self.names.add_items(file.root(), range.start, table);
+            }
+        }
+    }
+
+    /// The variables of the `let`s in a condition, up to the place. Only those between `&&`s count, and
+    /// each may hide those before it.
+    fn enter_tests(&mut self, node: AnyNode<'_>, index: usize, origin: usize) {
+        let mut pending = Vec::new();
+        pending.extend(child(node, index));
+        while let Some(it) = pending.pop() {
+            match it.form() {
+                Form::Binary => {
+                    pending.extend(child(it, 2));
+                    pending.extend(child(it, 0));
+                }
+                Form::Let => {
+                    let end = Range::of(origin, it.span()).end;
+                    if end <= self.word.start || self.is_in_child(it, 0, origin) {
+                        let mut names = Vec::new();
+                        self.add_patterns(it, 0, origin, &mut names);
+                        self.scopes.push(Scope::Variables(names));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The variables of a pattern, or of a list of parameters.
+    fn add_patterns(&self, node: AnyNode<'_>, index: usize, origin: usize, out: &mut Vec<Range>) {
+        let mut pending = Vec::new();
+        pending.extend(child(node, index));
+        while let Some(it) = pending.pop() {
+            let children = it.children();
+            match it.form() {
+                Form::Token => {
+                    let range = Range::of(origin, it.span());
+                    if it.token() == TokenKind::Identifier
+                        && self.may_be_variable(range.text(self.names.text()))
+                    {
+                        out.push(range);
+                    }
+                }
+                Form::Binding | Form::Receiver => {
+                    if let Some(name) = children.get(3) {
+                        out.push(Range::of(origin, name.span()));
+                    }
+                }
+                Form::Parameter => pending.extend(children.get(0)),
+                Form::FieldPattern
+                | Form::ReferencePattern
+                | Form::StructPattern
+                | Form::VariantPattern => pending.extend(children.get(1)),
+                Form::AtPattern
+                | Form::List
+                | Form::OrPattern
+                | Form::SlicePattern
+                | Form::TuplePattern => {
+                    for index in (0..children.len()).rev() {
+                        pending.extend(children.get(index));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A lone name in a pattern may also be a constant or a variant. By custom those have capitals.
+    fn may_be_variable(&self, name: &str) -> bool {
+        match name.chars().next() {
+            Some(first) => !first.is_uppercase(),
+            None => false,
+        }
+    }
+
+    // ---- The answer
+
+    fn written(&self) -> &str {
+        self.word.text(self.names.text())
+    }
+
+    fn answer(&self, found: Found) -> Option<Range> {
+        let (before, want) = match found {
+            Found::Variable(range) => return Some(range),
+            Found::Field(path) => {
+                let holder = self.find_path(path.as_slice(), Want::Any)?;
+                return Some(self.names.member(holder, self.written(), Want::Any)?.range);
+            }
+            Found::Import(path) => {
+                if let Some((table, name)) = self.names.name_at(self.word) {
+                    let target = self.names.follow(table, name).unwrap_or(name);
+                    return Some(target.range);
+                }
+                return Some(
+                    self.names
+                        .find(self.table(), path.as_slice(), Want::Any)?
+                        .range,
+                );
+            }
+            Found::Path { before, want } => (before, want),
+        };
+        if self.names.name_at(self.word).is_some() {
+            return Some(self.word);
+        }
+
+        let mut path = match before {
+            Before::Names(path) => path,
+            Before::Receiver => {
+                return Some(
+                    self.names
+                        .member(self.own_type()?, self.written(), want)?
+                        .range,
+                );
+            }
+            Before::Unknown => return None,
+        };
+        if path.is_empty() {
+            if self.written() == "Self" {
+                return self.self_range();
+            }
+            return self.variable_or_item(want);
+        }
+        path.push(String::from(self.written()));
+        Some(self.find_path(path.as_slice(), want)?.range)
+    }
+
+    fn variable_or_item(&self, want: Want) -> Option<Range> {
+        for scope in self.scopes.iter().rev() {
+            let names = match scope {
+                Scope::Variables(names) if want == Want::Any => names,
+                Scope::Parameters(names) if want != Want::Macro => names,
+                Scope::Wall => break,
+                _ => continue,
+            };
+            if let Some(range) = self.first_in(names.as_slice()) {
+                return Some(range);
+            }
+        }
+        let path = [String::from(self.written())];
+        Some(self.names.find(self.table(), &path, want)?.range)
+    }
+
+    fn find_path(&self, path: &[String], want: Want) -> Option<&Name> {
+        if path.first()?.as_str() != "Self" {
+            return self.names.find(self.table(), path, want);
+        }
+        let mut found = self.own_type()?;
+        for index in 1..path.len() {
+            let next = if index + 1 == path.len() {
+                want
+            } else {
+                Want::Any
+            };
+            found = self.names.member(found, path[index].as_str(), next)?;
+        }
+        Some(found)
+    }
+
+    fn own_type(&self) -> Option<&Name> {
+        let ty = self.self_type.as_ref()?;
+        self.names.find(ty.table, ty.path.as_slice(), Want::Holder)
+    }
+
+    /// For a type of another file, this is where the impl names it.
+    fn self_range(&self) -> Option<Range> {
+        match self.own_type() {
+            Some(name) if name.kind != Kind::Import => Some(name.range),
+            _ => Some(self.self_type.as_ref()?.range),
+        }
+    }
+}
+
+/// What the last of these tokens say of the name after them.
+fn before_last(tokens: &[&str]) -> Before {
+    let mut left = tokens.len();
+    if left > 0 && tokens[left - 1] == "." {
+        let is_receiver = left > 1
+            && tokens[left - 2] == "self"
+            && (left == 2 || !matches!(tokens[left - 3], "." | "::"));
+        return if is_receiver {
+            Before::Receiver
+        } else {
+            Before::Unknown
+        };
+    }
+    let mut names = Vec::new();
+    while left > 0 && tokens[left - 1] == "::" {
+        if left == 1 || !tokens[left - 2].starts_with(is_word) {
+            return Before::Unknown;
+        }
+        names.push(String::from(tokens[left - 2]));
+        left -= 2;
+    }
+    names.reverse();
+    Before::Names(names)
+}
+
+/// The names of generic parameters.
+fn add_parameters(node: AnyNode<'_>, index: usize, origin: usize, out: &mut Vec<Range>) {
+    let Some(parameters) = child(node, index) else {
+        return;
+    };
+    let mut index = 0;
+    while let Some(it) = parameters.children().get(index) {
+        index += 1;
+        let name = match it.form() {
+            Form::Token => Some(it),
+            Form::LifetimeParameter
+            | Form::TypeParameter
+            | Form::ConstParameter
+            | Form::LevelParameter => child(it, 1),
+            _ => None,
+        };
+        if let Some(name) = name {
+            out.push(Range::of(origin, name.span()));
+        }
+    }
+}
+
+fn add_label(node: AnyNode<'_>, origin: usize, out: &mut Vec<Range>) {
+    if let Some(label) = child(node, 0)
+        && !is_absent(label)
+    {
+        out.push(Range::of(origin, label.span()));
+    }
+}

@@ -9,8 +9,10 @@
 #![targets("x86_64-linux")]
 #![dialect(Rust)]
 
+mod definition;
 mod errors;
 mod json;
+mod names;
 mod outline;
 mod places;
 mod server;

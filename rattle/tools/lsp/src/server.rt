@@ -4,7 +4,7 @@
 //! What the server answers.
 
 use crate::places::Places;
-use crate::{Json, errors, outline};
+use crate::{Json, definition, errors, outline};
 use base::SourceFile;
 
 const PARSE_ERROR: &str = "-32700";
@@ -110,6 +110,7 @@ impl Server {
                 let file = syntax::parse_borrowed(source);
                 Ok(outline::outline(source.as_str(), &file))
             }
+            "textDocument/definition" => defined(self.document(params)?, params),
             "textDocument/formatting" => formatted(self.document(params)?),
             _ => Err((
                 METHOD_NOT_FOUND,
@@ -197,6 +198,7 @@ fn capabilities() -> Json {
     ]);
     let capabilities = Json::object(vec![
         ("textDocumentSync", sync),
+        ("definitionProvider", Json::Bool(true)),
         ("documentSymbolProvider", Json::Bool(true)),
         ("documentFormattingProvider", Json::Bool(true)),
     ]);
@@ -204,6 +206,23 @@ fn capabilities() -> Json {
         ("capabilities", capabilities),
         ("serverInfo", Json::object(vec![("name", Json::text("rattle_lsp"))])),
     ])
+}
+
+fn defined(source: &SourceFile, params: &Json) -> Result<Json, Failure> {
+    let places = Places::new(source.as_str());
+    let (Some(place), Some(uri)) = (params.get("position"), uri_in(params)) else {
+        return Err((INVALID_PARAMS, String::from("there is no position")));
+    };
+    let Some(offset) = places.offset(place) else {
+        return Ok(Json::Null);
+    };
+    Ok(match definition::definition(source, offset) {
+        Some(found) => Json::object(vec![
+            ("uri", Json::text(uri)),
+            ("range", places.between(found.start, found.end)),
+        ]),
+        None => Json::Null,
+    })
 }
 
 /// An edit of the whole text, or none if it is laid out already. A text with a syntax error is left as
