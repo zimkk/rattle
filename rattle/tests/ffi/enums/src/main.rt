@@ -1,0 +1,63 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! C's enums, and `extern "system"`, which is `extern "C"` here.
+
+use std::mem::size_of;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Color {
+    Red,
+    Green = 5,
+    Blue,
+    None = -2,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Pixel {
+    depth: u8,
+    color: Color,
+}
+
+unsafe extern "C" {
+    safe fn next(it: Color) -> Color;
+    safe fn number(it: Color) -> i32;
+    safe fn painted(it: Pixel, color: Color) -> Pixel;
+    safe fn fill(to: &mut [Color], with: Color);
+}
+
+unsafe extern "system" {
+    safe fn applied(to: extern "system" fn(Color) -> Color, it: Color) -> Color;
+}
+
+extern "system" fn swapped(it: Color) -> Color {
+    match it {
+        Color::Red => Color::Blue,
+        Color::Blue => Color::Red,
+        other => other,
+    }
+}
+
+fn main() {
+    assert!(size_of::<Color>() == 4 && size_of::<Pixel>() == 8);
+    assert!(next(Color::Red) == Color::Green && next(Color::Blue) == Color::None);
+    for color in [Color::Red, Color::Green, Color::Blue, Color::None] {
+        assert!(number(color) == color as i32);
+    }
+
+    let pixel = painted(
+        Pixel {
+            depth: 7,
+            color: Color::Red,
+        },
+        Color::Blue,
+    );
+    assert!(pixel.depth == 8 && pixel.color == Color::Blue);
+
+    let mut row = [Color::Red; 3];
+    fill(&mut row, Color::Green);
+    assert!(row == [Color::Green; 3]);
+    assert!(applied(swapped, Color::Red) == Color::Blue);
+}

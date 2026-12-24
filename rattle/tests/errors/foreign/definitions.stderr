@@ -10,11 +10,11 @@ error: foreign code can't take or return this type
 6 | extern "C" fn text(text: String) {}
   |                          ^^^^^^
 
-error: not supported yet: an `extern fn` whose ABI isn't "C"
+error: not supported yet: an `extern fn` whose ABI isn't "C" or "system"
  --> definitions.rt:8:8
   |
-8 | extern "system" fn other() {}
-  |        ^^^^^^^^
+8 | extern "stdcall" fn other() {}
+  |        ^^^^^^^^^
 
 error: `main`, an `async fn` and a trait's method can't be `extern "C"`
   --> definitions.rt:10:21

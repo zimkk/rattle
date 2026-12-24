@@ -148,8 +148,8 @@ impl<'s> Block<'s> {
         let (attributes, is_unsafe) = (item.attributes(), item.is_unsafe());
         let is_linked = matches!(abi.value(), Ok(Literal::String("Rattle")));
         let rust_path = match abi.value() {
-            Ok(Literal::String("C" | "Rattle")) if is_unsafe => None,
-            Ok(Literal::String("C" | "Rattle")) => {
+            Ok(Literal::String("C" | "system" | "Rattle")) if is_unsafe => None,
+            Ok(Literal::String("C" | "system" | "Rattle")) => {
                 return Err((span, Error::Foreign(ForeignError::SafeExtern)));
             }
             Ok(Literal::String("Rust")) => Some(path_in(attributes, "rust_path")?.ok_or((
