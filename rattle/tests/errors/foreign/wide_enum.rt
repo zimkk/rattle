@@ -1,0 +1,9 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#[repr(C)]
+enum Wide {
+    Last = 0x8000_0000,
+}
+
+fn main() {}

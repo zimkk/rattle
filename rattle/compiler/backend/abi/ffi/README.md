@@ -17,8 +17,10 @@ A function is `unsafe` unless it is marked `safe`. It takes and returns:
 
 - numbers, `bool` and `char`;
 - raw pointers, references, `NonNull` and `extern "C" fn`, and an `Option` of the last three;
-- `#[repr(C)]` structs with no `align`, and enums with an integer `repr`, whose fields are any of these, arrays or slices. Another crate's private fields aren't checked.
+- `#[repr(C)]` structs with no `align`, and enums with an integer `repr` or, if they have no fields, `repr(C)`, whose fields are any of these, arrays or slices. Another crate's private fields aren't checked.
 - Only as such a field: a `#[repr(transparent)]` struct around one of these. If its field is another crate's private one, it has to be a `MaybeUninit`.
+
+An enum's `repr(C)` is `repr(i32)`, the size of C's `int`, so a discriminant past that is refused. `extern "system"` means `extern "C"`, as it does in Rust on Linux.
 
 The check of this list is tested, and no spec states it.
 
