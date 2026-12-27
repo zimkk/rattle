@@ -4,6 +4,7 @@
 #![dialect(Rust)]
 
 const WEEKDAY: i32 = (-10i32).rem_euclid(7);
+const WRAPPED: (i8, bool) = i8::MIN.overflowing_div_euclid(-1);
 
 macro_rules! show_each {
     ($($T:ident)*) => {$(
@@ -16,7 +17,23 @@ macro_rules! show_each {
     )*};
 }
 
+/// A divisor of 0 would panic.
+macro_rules! show_wrapped {
+    ($($T:ident)*) => {$(
+        for a in [$T::MIN, 6, 100, $T::MAX] {
+            for b in [$T::MIN, 3, !0, !2, $T::MAX] {
+                if b != 0 {
+                    print!("{} {} ", a.wrapping_div_euclid(b), a.wrapping_rem_euclid(b));
+                    print!("{:?} {:?}; ", a.overflowing_div_euclid(b), a.overflowing_rem_euclid(b));
+                }
+            }
+            println!();
+        }
+    )*};
+}
+
 fn main() {
-    println!("{WEEKDAY}");
+    println!("{WEEKDAY} {WRAPPED:?}");
     show_each!(i8 i32 i64 i128);
+    show_wrapped!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize);
 }
