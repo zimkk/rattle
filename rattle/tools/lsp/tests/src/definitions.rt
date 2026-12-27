@@ -1,0 +1,233 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! In a case, `<1>` stands before a definition, and `[1]` before each name that has to lead there. A
+//! `[0]` stands before a name that has to lead nowhere.
+
+use lsp::{Json, Server};
+
+const URI: &str = "file:///a.rt";
+
+/// The text without its marks, with the number and the place in it of each definition and each use.
+fn unmarked(text: &str) -> (String, Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    let (mut out, mut definitions, mut uses) = (String::new(), Vec::new(), Vec::new());
+    let mut rest = text;
+    while let Some(it) = rest.chars().next() {
+        let marks = if it == '<' {
+            &mut definitions
+        } else {
+            &mut uses
+        };
+        let close = if it == '<' { '>' } else { ']' };
+        if matches!(it, '<' | '[')
+            && let Some((digits, after)) = rest[1..].split_once(close)
+            && let Ok(number) = digits.parse::<usize>()
+        {
+            marks.push((number, out.len()));
+            rest = after;
+            continue;
+        }
+        out.push(it);
+        rest = &rest[it.len_utf8()..];
+    }
+    (out, definitions, uses)
+}
+
+fn place(text: &str, offset: usize) -> Json {
+    let before = &text[..offset];
+    let line = before.matches('\n').count();
+    let units = before.rsplit('\n').next().unwrap().encode_utf16().count();
+    Json::object(vec![("line", Json::number(line)), ("character", Json::number(units))])
+}
+
+fn sent(server: &mut Server, method: &str, params: Json) -> Vec<String> {
+    let mut text = String::new();
+    Json::object(vec![
+        ("id", Json::number(1)),
+        ("method", Json::text(method)),
+        ("params", params),
+    ])
+    .write(&mut text);
+    server.answer(text.as_str())
+}
+
+fn check(text: &str) {
+    let (text, definitions, uses) = unmarked(text);
+    let mut server = Server::new();
+    sent(&mut server, "initialize", Json::Null);
+    let document = Json::object(
+        vec![("uri", Json::text(URI)), ("text", Json::text(text.as_str()))],
+    );
+    let mut open = String::new();
+    Json::object(vec![
+        ("method", Json::text("textDocument/didOpen")),
+        ("params", Json::object(vec![("textDocument", document.clone())])),
+    ])
+    .write(&mut open);
+    let shown = server.answer(open.as_str());
+    assert!(shown[0].contains("\"diagnostics\":[]"), "{}", shown[0]);
+
+    for (number, offset) in uses {
+        let params = Json::object(vec![
+            ("textDocument", document.clone()),
+            ("position", place(text.as_str(), offset)),
+        ]);
+        let answers = sent(&mut server, "textDocument/definition", params);
+        let answer = Json::parse(answers[0].as_str()).unwrap();
+        let result = answer.get("result").unwrap();
+        let rest = &text[offset..];
+        if number == 0 {
+            assert_eq!(result, &Json::Null, "at {rest}");
+            continue;
+        }
+
+        let wanted = definitions.iter().find(|it| it.0 == number).unwrap().1;
+        let range = result.get("range");
+        assert!(range.is_some(), "nothing at {rest}");
+        let start = range.unwrap().get("start").unwrap();
+        assert_eq!(start, &place(text.as_str(), wanted), "at {rest}");
+    }
+}
+
+#[test]
+fn parameters_are_found() {
+    check(
+        "fn f<<1>'a, <2>T: [0]Copy, const <3>N: usize>(<4>x: &[1]'a [2]T) -> [u8; [3]N] {
+    let <5>s = \"\u{1f600}\"; g(\"\u{1f600}\", [5]s, [4]x, [2]T::[0]new);
+}",
+    );
+}
+
+#[test]
+fn a_variable_is_not_in_its_own_value() {
+    check(
+        "fn f(<1>x: u8, [<2>y, ..]: [u8; 2]) {
+    let <3>x = [1]x + [2]y;
+    let <4>x = { let <5>x = [3]x; [5]x };
+    let Some(<6>z) = g([4]x) else { return g([0]z) };
+    // The next name isn't after a dot.
+    [6]z;
+    [4]x..[6]z;
+}",
+    );
+}
+
+#[test]
+fn variables_end_with_their_blocks() {
+    check(
+        "fn f(<1>x: Option<u8>) {
+    if let Some(<2>x) = [1]x && let Some(<3>x) = g([2]x) && [3]x > 1 { [3]x } else { [1]x };
+    while let Some(<4>x) = [1]x { [4]x; }
+    for <5>x in [1]x { [5]x; }
+    match [1]x { Some(<6>x) if let A(<7>y) = [6]x => [7]y + [6]x, None => [1]x };
+    match [1]x { A(<8>w) | B([8]w) => [8]w, S { <9>u, v: mut <10>t } => [9]u + [10]t, C => 1 };
+    let <11>add = |<12>x: u8, <13>y| [12]x + [13]y;
+    [11]add([1]x, [0]y);
+    <14>'out: loop { loop { break [14]'out; } }
+}",
+    );
+}
+
+#[test]
+fn paths_go_through_modules_and_impls() {
+    check(
+        "use [3]shapes::{[4]Point as P, inner::*};
+use other::{<1>Far, <2>near as <15>close};
+mod <3>shapes {
+    pub struct <4>Point { pub <5>x: u8 }
+    impl [4]Point {
+        pub fn <6>new() -> [4]Self { [4]Self { [5]x: 1 } }
+        pub fn <7>get(&<8>self) -> u8 { [8]self.[5]x + [8]self.[7]get() + Self::[6]new().[0]x }
+    }
+    pub mod inner { pub fn <9>deep() { super::[4]Point::[6]new(); super::super::[10]top(); [0]top(); } }
+}
+fn <10>top(<11>shapes: [4]P) {
+    [11]shapes;
+    [3]shapes::inner::[9]deep();
+    [9]deep();
+    [4]P::[6]new();
+    [1]Far::[0]new();
+    [15]close();
+    let [4]P { [5]x: <12>a } = [4]P { [5]x: 2 };
+    let P { <13>x } = [12]a;
+    [13]x;
+}
+",
+    );
+}
+
+#[test]
+fn enums_and_traits_have_members() {
+    check(
+        "enum <1>Kind { <2>Unit, <3>Named { <4>size: u8 } }
+trait <5>Shape { type <6>Area; const <7>SIDES: u8; fn <8>area(&self) -> Self::[6]Area; }
+impl [5]Shape for [1]Kind {
+    type <9>Area = u8;
+    const <10>SIDES: u8 = [1]Kind::[10]SIDES;
+    fn <11>area(&self) -> Self::[9]Area { [5]Shape::[8]area(self); self.[11]area() }
+}
+impl [5]Shape for <12>u8 { fn area(&self) -> [12]Self { 1 } }
+fn f() {
+    [1]Kind::[2]Unit;
+    [1]Kind::[3]Named { [4]size: 1 };
+    match k { [1]Kind::[2]Unit => 1, [1]Kind::[3]Named { [4]size: <13>s } => [13]s };
+}",
+    );
+}
+
+#[test]
+fn items_in_a_body_see_no_variables_around_them() {
+    check(
+        "fn f<T>(x: u8) {
+    [1]g();
+    let y = 1;
+    fn <1>g() { [0]x; [0]y; [1]g(); [2]h(); let _: [0]T; }
+    { fn <3>g() {} [3]g(); }
+    [1]g();
+}
+fn <2>h() {}
+#[cfg(test)]
+mod tests { use super::*; fn t() { [2]h(); super::[2]h(); [0]g(); } }",
+    );
+}
+
+#[test]
+fn macros_are_read_as_tokens() {
+    check(
+        "macro_rules! <1>twice { ($x:expr) => { $x } }
+struct <2>S { <3>a: u8 }
+impl S {
+    fn <4>m(&self, <5>b: u8) {
+        println!(\"b {} b\", [5]b, self.[3]a, self.[4]m([5]b), [2]S::[4]m, b.[0]a);
+        [1]twice!([1]twice!([5]b));
+    }
+}",
+    );
+}
+
+#[test]
+fn some_words_have_no_definition() {
+    check(
+        "// [0]f
+[0]fn <1>f(x: u8) -> [0]u8 {
+    \"[0]f\";
+    let y = [0]std::[0]f();
+    y.[0]f();
+    [1]f(1)
+}
+#[[0]inline]
+fn inline() {}",
+    );
+}
+
+#[test]
+fn globs_may_go_round_in_circles() {
+    let mut text = String::from("fn <1>f() { [1]f(); [0]g(); a0::[1]f(); a1::[0]g(); }\n");
+    for index in 0..12 {
+        text.push_str(
+            &format!("use a{index}::*; mod a{index} {{ use super::*; use super::a3::*; }}\n"),
+        );
+    }
+    text.push_str("use b as c; use c as <2>b; type T = [2]b::[0]d;\n");
+    check(text.as_str());
+}

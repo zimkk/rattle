@@ -1,0 +1,74 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use lsp::Json;
+
+fn rewritten(text: &str) -> String {
+    let mut out = String::new();
+    match Json::parse(text) {
+        Some(value) => value.write(&mut out),
+        None => out.push_str("refused"),
+    }
+    out
+}
+
+#[test]
+fn it_reads_and_writes_values() {
+    let same = r#"{"a":[1,-0.5e+3,true,false,null],"b":{},"c":[],"":"é"}"#;
+    assert_eq!(rewritten(same).as_str(), same);
+    assert_eq!(rewritten(" [ 1 , { \"a\" : 2 } ] \r\n").as_str(), r#"[1,{"a":2}]"#);
+}
+
+#[test]
+fn it_reads_and_writes_escapes() {
+    let cases = [
+        (r#""\"\\\/\b\f\n\r\t""#, r#""\"\\/\u0008\u000c\n\u000d\t""#),
+        (r#""\u0041\u00e9""#, "\"Aé\""),
+        (r#""\ud83d\ude00""#, "\"\u{1f600}\""),
+        // Half of a pair, before another character and before another half.
+        (r#""\ud83dx""#, "\"\u{fffd}x\""),
+        (r#""\ud83d\u0041""#, "\"\u{fffd}A\""),
+        (r#""\ude00""#, "\"\u{fffd}\""),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(rewritten(text).as_str(), expected);
+    }
+}
+
+#[test]
+fn it_refuses_what_isnt_json() {
+    let cases = [
+        "",
+        "nul",
+        "[1,]",
+        "[1 2]",
+        "{\"a\"}",
+        "{\"a\":1,}",
+        "{a:1}",
+        "01",
+        "-",
+        "1.",
+        "1e",
+        "+1",
+        "\"",
+        "\"\n\"",
+        "\"\\x\"",
+        "\"\\u12\"",
+        "\"\\u12g4\"",
+        "1 2",
+        "[",
+        "{",
+    ];
+    for text in cases {
+        assert_eq!(rewritten(text).as_str(), "refused", "{text}");
+    }
+}
+
+#[test]
+fn it_refuses_deep_nesting() {
+    let mut text = String::new();
+    for _ in 0..100_000 {
+        text.push('[');
+    }
+    assert!(Json::parse(text.as_str()).is_none());
+}

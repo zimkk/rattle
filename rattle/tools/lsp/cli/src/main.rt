@@ -1,0 +1,85 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_lsp` speaks the language server protocol on its standard input and output.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use lsp::Server;
+use std::io::{self, BufRead, Read, Write};
+use std::process::ExitCode;
+
+/// Editors send whole files, and a source file is far smaller.
+const MAX_MESSAGE: usize = 1 << 28;
+
+#[unconfined]
+fn main() -> ExitCode {
+    let mut server = Server::new();
+    while !server.has_exited() {
+        let message = match read_message() {
+            Ok(Some(message)) => message,
+            Ok(None) => break,
+            Err(reason) => {
+                eprintln!("error: {reason}");
+                return ExitCode::FAILURE;
+            }
+        };
+        for answer in server.answer(message.as_str()) {
+            if let Err(error) = write_message(answer.as_str()) {
+                eprintln!("error: can't answer: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if server.was_shut_down() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// It is `None` at the end of the input. A message that isn't UTF-8 is read as well as it can be.
+#[unconfined]
+fn read_message() -> Result<Option<String>, String> {
+    let mut input = io::stdin().lock();
+    let mut len = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let count = input
+            .read_line(&mut line)
+            .map_err(|error| format!("can't read a header: {error}"))?;
+        if count == 0 {
+            return Ok(None);
+        }
+        let header = line.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                len = value.trim().parse::<usize>().ok();
+            }
+        }
+    }
+
+    let len = match len {
+        Some(len) if len <= MAX_MESSAGE => len,
+        Some(_) => return Err(String::from("a message is too long")),
+        None => return Err(String::from("a message has no `Content-Length`")),
+    };
+    let mut bytes = vec![0; len];
+    input
+        .read_exact(&mut bytes)
+        .map_err(|error| format!("can't read a message: {error}"))?;
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+#[unconfined]
+fn write_message(text: &str) -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    output.write_all(format!("Content-Length: {}\r\n\r\n", text.len()).as_bytes())?;
+    output.write_all(text.as_bytes())?;
+    output.flush()
+}

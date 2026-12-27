@@ -1,0 +1,30 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library", "rattle_test")
+load("//tests:defs.bzl", "theorem_test")
+
+rattle_library(
+    name = "lsp_tests",
+    proves_on_build = False,
+    const_eval = True,
+    logic = "//compiler:front_logic",
+    deps = [
+        "//library/std",
+        "//tools/lsp",
+    ],
+)
+
+theorem_test(
+    name = "lsp_tests_test",
+    tags = ["manual"],
+    size = "small",
+    crate = ":lsp_tests.tests",
+)
+
+rattle_test(
+    name = "lsp_tests_run",
+    const_eval = True,
+    crate = ":lsp_tests",
+    proved = False,
+)
