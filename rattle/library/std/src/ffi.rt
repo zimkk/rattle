@@ -4,6 +4,7 @@
 //! Types for foreign code, and the strings that it and the operating system take.
 
 mod c_string;
+mod cow;
 mod os_string;
 mod views;
 

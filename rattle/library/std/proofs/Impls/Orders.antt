@@ -14,10 +14,12 @@ use Rattle.std.specs.Collections.BTree as btree
 use Rattle.std.specs.Collections.Hashed as hashed
 use Rattle.std.specs.Lemmas.BTree as btree_laws
 use Rattle.std.specs.Lemmas.Hashed as hashed_laws
+from Rattle.std.specs.System.CowOsStr use os_contents
 from Rattle.std.specs.System.CowPath use path_contents
 use Rattle.std.specs.System.Path as path
 from Rattle.std.types use
-    borrow-cow-Cow as Cow, path-RefPath as RefPath, path-buffer-PathBuf as PathBuf
+    borrow-cow-Cow as Cow, ffi-os_string-RefOsStr as RefOsStr, path-RefPath as RefPath,
+    path-buffer-PathBuf as PathBuf
 from RattleOwnership.References use RefValue
 from std.Bool use true
 from std.List use List
@@ -120,6 +122,34 @@ cow_str-matches_partial_cmp = λ _ _. refl
 pub cow_str-matches_eq : (x y : Cow (RefValue (List ℕ)) (List ℕ))
     → cmp.text_eq (contents x) (contents y) ≡ cmp.is_eq (cmp.text_cmp (contents x) (contents y))
 cow_str-matches_eq = λ _ _. refl
+
+pub cow_os_str-partly_equal :
+    cmp.IsPartialEquivalence λ (x y : Cow RefOsStr (List ℕ)). cmp.text_eq (os_contents x) (os_contents y)
+cow_os_str-partly_equal =
+    partial_laws.equal_on (λ (x : Cow RefOsStr (List ℕ)). os_contents x) (partial_laws.of_ties laws.text_total)
+
+pub cow_os_str-equal :
+    cmp.IsEquivalence λ (x y : Cow RefOsStr (List ℕ)). cmp.text_eq (os_contents x) (os_contents y)
+cow_os_str-equal = laws.equal_on (λ (x : Cow RefOsStr (List ℕ)). os_contents x) (laws.ties laws.text_total)
+
+pub cow_os_str-ordered :
+    cmp.IsPartialOrder
+      (λ (x y : Cow RefOsStr (List ℕ)). cmp.text_eq (os_contents x) (os_contents y))
+      λ (x y : Cow RefOsStr (List ℕ)). some (cmp.text_cmp (os_contents x) (os_contents y))
+cow_os_str-ordered =
+    partial_laws.order_on (λ (x : Cow RefOsStr (List ℕ)). os_contents x) (partial_laws.of_total laws.text_total)
+
+pub cow_os_str-total :
+    cmp.IsTotalOrder λ (x y : Cow RefOsStr (List ℕ)). cmp.text_cmp (os_contents x) (os_contents y)
+cow_os_str-total = laws.total_on (λ (x : Cow RefOsStr (List ℕ)). os_contents x) laws.text_total
+
+pub cow_os_str-matches_partial_cmp : (x y : Cow RefOsStr (List ℕ))
+    → some (cmp.text_cmp (os_contents x) (os_contents y)) ≡ some (cmp.text_cmp (os_contents x) (os_contents y))
+cow_os_str-matches_partial_cmp = λ _ _. refl
+
+pub cow_os_str-matches_eq : (x y : Cow RefOsStr (List ℕ))
+    → cmp.text_eq (os_contents x) (os_contents y) ≡ cmp.is_eq (cmp.text_cmp (os_contents x) (os_contents y))
+cow_os_str-matches_eq = λ _ _. refl
 
 pub path-partly_equal : cmp.IsPartialEquivalence λ (x y : List ℕ). cmp.is_eq (path.order x y)
 path-partly_equal = partial_laws.of_ties (path.total_by λ (x : List ℕ). x)

@@ -1,13 +1,15 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Equality between two forms of text. `==` needs these only for the elements of lists.
+//! Equality between two forms of text, and the order of two forms of an `OsStr` or a path. `==` needs these
+//! only for two `Cow`s, and for the elements of lists.
 
-use super::LoosePartialEq;
+use super::{LoosePartialEq, LoosePartialOrd};
 use crate::borrow::{Cow, CowStr, IntoOwned};
 use crate::ffi::{CString, CowOsStr, OsString, RefCStr, RefOsStr};
 use crate::path::{CowPath, PathBuf, RefPath};
 use crate::string::String;
+use core::cmp::Ordering;
 
 trait Text {
     fn bytes(&self) -> &[u8];
@@ -75,6 +77,33 @@ macro_rules! equal {
     };
 }
 
+macro_rules! order_one_way {
+    ($how:ident, $left:ty, $right:ty) => {
+        impl<'a> LoosePartialOrd<$right> for $left {
+            fn partial_cmp(&self, other: &$right) -> Option<Ordering> {
+                Some($how(Text::bytes(self), Text::bytes(other)))
+            }
+        }
+    };
+}
+
+macro_rules! order {
+    ($how:ident, $form:ty, [$($other:ty),*]) => {
+        $(
+            order_one_way!($how, $form, $other);
+            order_one_way!($how, $other, $form);
+        )*
+    };
+}
+
+fn by_bytes(left: &[u8], right: &[u8]) -> Ordering {
+    left.cmp(right)
+}
+
+fn by_components(left: &[u8], right: &[u8]) -> Ordering {
+    RefPath::of(left).cmp(&RefPath::of(right))
+}
+
 equal!(as_bytes, &str, [String, &'a String, CowStr<'a>]);
 equal!(as_bytes, String, [CowStr<'a>]);
 
@@ -91,3 +120,16 @@ equal!(as_paths, CowPath<'_>, [CowStr<'a>, RefOsStr<'a>, OsString, CowOsStr<'a>]
 
 equal!(as_bytes, RefCStr<'_>, [&'a CString]);
 equal_one_way!(as_bytes, CString, RefCStr<'a>);
+
+// As in Rust, a `&str` has no order against these on its left, or against a path.
+order!(by_bytes, RefOsStr<'_>, [OsString, &'a OsString, CowOsStr<'a>]);
+order!(by_bytes, OsString, [CowOsStr<'a>]);
+order_one_way!(by_bytes, RefOsStr<'_>, &'a str);
+order_one_way!(by_bytes, OsString, &'a str);
+order_one_way!(by_bytes, &OsString, &'a str);
+
+order!(by_components, RefPath<'_>, [PathBuf, &'a PathBuf, CowPath<'a>]);
+order!(by_components, RefPath<'_>, [RefOsStr<'a>, OsString, &'a OsString, CowOsStr<'a>]);
+order!(by_components, PathBuf, [CowPath<'a>, RefOsStr<'a>, OsString, CowOsStr<'a>]);
+order!(by_components, &PathBuf, [RefOsStr<'a>]);
+order!(by_components, CowPath<'_>, [RefOsStr<'a>, OsString]);

@@ -160,6 +160,7 @@ pub use Rattle.std.specs.Concurrency.Spawning as spawning
 pub use Rattle.std.specs.System.CPointers as c_pointers
 pub use Rattle.std.specs.System.CStrings as c_strings
 pub from Rattle.std.specs.System.CStrings use ffi-c_string-FromBytesWithNulError-fields
+pub from Rattle.std.specs.System.CowOsStr use os_contents
 pub from Rattle.std.specs.System.CowPath use path_contents
 pub use Rattle.std.specs.System.Net as net
 pub from Rattle.std.specs.System.Net use net-ip-IpAddr-fields, net-socket_addr-SocketAddr-fields
