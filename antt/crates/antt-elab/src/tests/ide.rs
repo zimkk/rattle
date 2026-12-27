@@ -89,6 +89,96 @@ fn syntax_diagnostics(a: &dyn Analysis) -> Vec<antt_ide::Diagnostic> {
         .collect()
 }
 
+/// The outline of `src`: each declaration's name behind those of its parents, its kind, and the first and the last word of its text.
+fn outline(src: &str) -> Vec<String> {
+    let all = analyze(src).outline();
+    let text = |s: Span| &src[s.start as usize..s.end as usize];
+    let mut paths: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for s in &all {
+        assert_eq!(text(s.name_span), s.name);
+        assert!(s.span.start <= s.name_span.start && s.name_span.end <= s.span.end);
+        let path = match s.parent {
+            Some(parent) => format!("{}/{}", paths[parent as usize], s.name),
+            None => s.name.clone(),
+        };
+        let mut words = text(s.span).split_whitespace();
+        let first = words.next().unwrap();
+        let last = words.next_back().unwrap_or(first);
+        out.push(format!("{path} {:?} {first}..{last}", s.kind));
+        paths.push(path);
+    }
+    out
+}
+
+#[test]
+fn an_outline_has_what_the_file_declares() {
+    assert_eq!(
+        outline(SRC),
+        [
+            "ℕ DataType data..ℕ",
+            "ℕ/zero Constructor zero..ℕ",
+            "ℕ/suc Constructor suc..ℕ",
+            // (from the mark to the last clause, also where the clauses' head is an operator)
+            "◌+◌ Definition abbrev..n)",
+            "[[◌]] Definition abbrev..n",
+            "double Definition abbrev..]]",
+            "Path Definition abbrev..]",
+            "refl Definition abbrev..a",
+            "transp Definition abbrev..a",
+            "last Definition abbrev..b",
+            "last/go Definition go..b",
+            "hole Definition abbrev..?todo",
+        ]
+    );
+}
+
+#[test]
+fn an_outline_has_records_named_blocks_and_mutual_definitions() {
+    let src = "\
+data N : Type 0 where
+  o : N
+  s : N → N
+
+record Pair : Type 0 where
+  left : N
+  right : N
+
+mod Named where
+  inner : N
+  inner = o
+
+mutual
+  even : N → N
+  even o = o
+  even (s n) = odd n
+
+  odd : N → N
+  odd o = help where
+    help : N
+    help = o
+  odd (s n) = even n
+";
+    let a = analyze(src);
+    assert_eq!(syntax_diagnostics(&a), vec![]);
+    assert_eq!(
+        outline(src),
+        [
+            "N DataType data..N",
+            "N/o Constructor o..N",
+            "N/s Constructor s..N",
+            "Pair Record record..N",
+            "Pair/left Field left..N",
+            "Pair/right Field right..N",
+            "Named Module mod..o",
+            "Named/inner Definition inner..o",
+            "even Definition even..n",
+            "odd Definition odd..n",
+            "odd/help Definition help..o",
+        ]
+    );
+}
+
 /// A file that no project file governs is not checked. The editor shows the one error at the
 /// file's top, and the text keeps what color the lexer alone gives it: its comments, and each token's lexical color,
 /// which a program that lexes the text itself gets from [`crate::ide::lexical_kind`].
@@ -3941,6 +4031,172 @@ below = zero
         let names = analyze(&src.replace('‸', "")).names_at(src.find('‸').unwrap() as u32);
         assert_eq!(names.iter().any(|it| it.0 == "x"), offered, "{body}");
     }
+}
+
+/// The names that can be written at `‸`, and what they stand in place of. A text that does not parse for the want of a term has all its names.
+#[test]
+fn names_to_write_are_those_in_scope() {
+    let offered = |line: &str| {
+        let src =
+            format!("data ℕ : Type 0 where\n  zero : ℕ\n  suc : ℕ → ℕ\n\nf : ℕ → ℕ\n{line}\n");
+        let at = src.find('‸').expect("a place") as u32;
+        let text = src.replace('‸', "");
+        let whole = text.clone();
+        let it = super::with_large_stack(move |_| {
+            let path = super::scratch_path().display().to_string();
+            surface().names_to_write(&path, &whole, at)
+        })?;
+        let written = text[it.written.start as usize..it.written.end as usize].to_owned();
+        Some((written, Vec::from_iter(it.names.into_iter().map(|it| it.0))))
+    };
+    for (line, written, first) in [
+        ("f n = ‸", "", &["n", "f", "suc", "zero", "ℕ"][..]),
+        ("f n = suc ‸", "", &["n", "f"]),
+        ("f n = (λ x. x) su‸", "su", &["n", "f"]),
+        ("f n = suc ((λ x. ‸) n)", "", &["x", "n", "f"]),
+        ("f n = ze‸ro", "ze", &["n", "f"]),
+        ("f n = ℕ.s‸", "ℕ.s", &["n", "f"]),
+        (
+            "f n = n\ng {ℓ} : (A : Type ‸) → Type ℓ",
+            "",
+            &["ℓ", "g", "f"],
+        ),
+        (
+            "f n = n\nmod _ where\n  pub ◌+◌ : (a : ℕ) → ‸",
+            "",
+            &["a", "◌+◌", "f"],
+        ),
+    ] {
+        let (was, names) = offered(line).expect(line);
+        assert_eq!(was, written, "{line}");
+        assert_eq!(names[..first.len()], *first, "{line}");
+    }
+    for line in [
+        "f n = n -- ‸",
+        "f n = {- ‸ -} n",
+        "f n = (n).‸",
+        "f n = 1‸",
+        "use Prim.Axiom as ‸",
+    ] {
+        assert_eq!(offered(line), None, "{line}");
+    }
+}
+
+/// Behind a dot the fields of the term before it are offered, in the record's order, and they stand in place of what is written behind the dot alone.
+#[test]
+fn fields_are_offered_behind_a_dot() {
+    let offered = |lines: &str| {
+        let src = format!(
+            "data ℕ : Type 0 where\n  zero : ℕ\n  suc : ℕ → ℕ\n\n\
+             record P (A : Type 0) : Type 0 where\n  pub fst : A\n  pub snd : ℕ\n\n\
+             record Q : Type 0 where\n  pub p : P ℕ\n  pub pair : ℕ × ℕ × ℕ\n\n\
+             c : P ℕ\nc = record {{ fst = zero; snd = zero }}\n\n{lines}\n"
+        );
+        let at = src.find('‸').expect("a place") as u32;
+        let text = src.replace('‸', "");
+        let it = super::with_large_stack(move |_| {
+            let path = super::scratch_path().display().to_string();
+            let it = surface().names_to_write(&path, &text, at)?;
+            let written = text[it.written.start as usize..it.written.end as usize].to_owned();
+            Some((written, it.names))
+        })?;
+        Some((it.0, Vec::from_iter(it.1.into_iter().map(|it| it.0))))
+    };
+    for (lines, written, fields) in [
+        ("f : P ℕ → ℕ\nf x = x.‸", "", &["fst", "snd"][..]),
+        ("f : P ℕ → ℕ\nf x = suc x.s‸nd", "s", &["fst", "snd"]),
+        ("f : Q → ℕ\nf x = x.p.‸", "", &["fst", "snd"]),
+        ("f : Q → ℕ\nf x = (x.p).f‸", "f", &["fst", "snd"]),
+        ("f : Q → ℕ\nf x = suc (suc x.‸)", "", &["p", "pair"]),
+        ("f : Q → ℕ\nf x = x.pair.‸", "", &["0", "1", "2"]),
+        ("f : ℕ\nf = c.‸", "", &["fst", "snd"]),
+        ("f : (x : P ℕ) → x.‸", "", &["fst", "snd"]),
+    ] {
+        let (was, names) = offered(lines).expect(lines);
+        assert_eq!(
+            (&*was, &names[..]),
+            (
+                written,
+                &fields.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>()[..]
+            ),
+            "{lines}"
+        );
+    }
+    // (a number has none, and what stands before the dot may be a module)
+    for (term, name) in [("n", None), ("Prim", Some("Prim.Dec"))] {
+        let (written, names) = offered(&format!("f : ℕ → ℕ\nf n = {term}.‸")).expect(term);
+        assert_eq!(written, format!("{term}."));
+        let behind = names.iter().find(|it| it.starts_with(&written));
+        assert_eq!(behind.map(|it| &**it), name);
+    }
+}
+
+/// The front ends of several threads: each number is given once, and each answers as the first one does.
+#[test]
+fn front_ends_side_by_side_answer_as_one_does() {
+    use std::sync::Mutex;
+    let text = |n: usize| format!("{SRC}\nabbrev last{n} : ℕ\nlast{n} = double zero\n");
+    fn told(f: &dyn FrontEnd, text: &str) -> (Vec<antt_ide::Token>, Vec<Vec<DefSite>>, usize) {
+        let a = f.analyze(&super::scratch_path().display().to_string(), text);
+        let tokens = a.tokens();
+        let sites = tokens.iter().map(|t| a.definition(t.span.start)).collect();
+        (tokens, sites, a.diagnostics().len())
+    }
+    let done = Mutex::new(Vec::new());
+    let one = |f: &dyn FrontEnd, n: usize| {
+        let it = told(f, &text(n));
+        done.lock().unwrap().push((n, it));
+    };
+    let could = surface().side_by_side(20, &one);
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|it| it.0);
+    // (a machine with one processor has no other thread to offer)
+    assert!(done.iter().map(|it| it.0).eq(0..if could { 20 } else { 0 }));
+    for (n, it) in done {
+        let text = text(n);
+        assert_eq!(
+            it,
+            super::with_large_stack(move |_| told(&surface(), &text))
+        );
+    }
+}
+
+/// On a line that lists names of a module those are offered, and not the file's own: all that are `pub`, and nothing that stands inside one of them.
+#[test]
+fn a_list_of_names_is_completed_from_its_module() {
+    let dir = globbed("completes");
+    let path = dir.join("src/F.antt").display().to_string();
+    let texts = [
+        ("from l.F.B use ‸\n", true),
+        ("pub from l.F.B use one, z‸\n\nmine : ℕ\nmine = one\n", true),
+        ("from l.F.B use\n    one,\n    ‸\n", true),
+        ("from l.F.B use ℕ, one\n\npub mine : ℕ\nmine = ‸\n", false),
+        (
+            "from l.F.B use ℕ, one\n\nmod _ where\n  pub mine : ‸\n",
+            false,
+        ),
+        ("from l.F.B use one as ‸\n", false),
+    ];
+    let answers = antt_terms::with_large_stack(move |stack| {
+        texts.map(|(lines, listed)| {
+            let text = format!("{MODS_OF_F}{lines}");
+            let at = text.find('‸').expect("a place") as u32;
+            let surface = crate::ide::Surface::on_stack(stack);
+            let it = surface.names_to_write(&path, &text.replace('‸', ""), at);
+            let names = it.map(|it| Vec::from_iter(it.names.into_iter().map(|it| it.0)));
+            (lines, listed, names.unwrap_or_default())
+        })
+    });
+    let all = answers[0].2.clone();
+    assert!(
+        all.iter().any(|it| it == "one") && all.iter().any(|it| it == "zero"),
+        "{all:?}"
+    );
+    assert!(!all.iter().any(|it| it.contains('.')), "{all:?}");
+    for (lines, listed, names) in answers {
+        assert_eq!(names == all, listed, "{lines}: {names:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A split at a hole gives clauses where the hole is a clause's right side and an `elim` elsewhere, leaves out what the indices rule out, and

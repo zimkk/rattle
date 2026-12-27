@@ -29,7 +29,9 @@ pub use split::Edit;
 
 use crate::hash::{Map, Set};
 
-use antt_ide::{Analysis, DefSite, Diagnostic, FrontEnd, Hover, Severity, Token, TokenKind};
+use antt_ide::{
+    Analysis, DefSite, Diagnostic, FrontEnd, Hover, Severity, Symbol, Token, TokenKind,
+};
 
 use crate::ast::GlobalId;
 use crate::cst::{self, Cst, Expr, Item};
@@ -321,6 +323,20 @@ impl Surface {
             .map_err(|refused| refused.to_string())
     }
 
+    /// [`FrontEnd::analyze_near`] with its own type.
+    fn analysis_near(&self, path: &str, text: &str, at: u32, asked: bool) -> SurfaceAnalysis {
+        // (right behind a word, the word is meant)
+        let behind = (text.as_bytes().get(at as usize)).is_none_or(u8::is_ascii_whitespace);
+        let at = at.saturating_sub(behind.into());
+        let (at, resolver) = (
+            Some((Span::at(at as usize), asked)),
+            (self.resolver.as_deref(), self.held.as_deref()),
+        );
+        let how = (self.enablers.as_ref(), self.keeps, at);
+        let opts = self.options.clone();
+        analyze_in(path.as_ref(), text, opts, resolver, how)
+    }
+
     /// [`FrontEnd::analyze`] with its own type, which has [`SurfaceAnalysis::goals`].
     pub fn analysis(&self, path: &str, text: &str) -> SurfaceAnalysis {
         analyze_in(
@@ -334,6 +350,54 @@ impl Surface {
                 self.at.map(|at| (at, true)),
             ),
         )
+    }
+}
+
+/// `text` with a clause, `f = ?`, for the signature that holds `at`, if it has none yet: the scope checker reads no signature without a definition.
+fn defined_at(text: &str, at: u32, stack: antt_terms::StackBudget) -> Option<String> {
+    let (toks, cst) = crate::parse_file(text, stack).ok()?;
+    let (name, end) = cst.decls.iter().find_map(|d| match d {
+        cst::Decl::Sig { name, ty, .. } => {
+            let end = toks.span(cst.expr_toks(*ty).1).end;
+            (toks.span(*name).start <= at && at < end).then_some((toks.span(*name), end))
+        }
+        _ => None,
+    })?;
+    let outline = outline(text, (&toks, &cst));
+    // (its clauses would be a part of it there)
+    let it = (outline.iter()).find(|it| it.name_span == name.into() && it.span.end == end)?;
+    let (before, behind) = text.split_at(end as usize);
+    let start = it.span.start as usize;
+    let line = before[..start].rfind('\n').map_or(0, |it| it + 1);
+    let margin = " ".repeat(before[line..start].chars().count());
+    Some(format!("{before}\n{margin}{} = ?{behind}", it.name))
+}
+
+/// The path of the module whose names are listed where `before` ends: `m` behind `from m {a} use b, `, on that line or on indented ones below it.
+fn listed_from(before: &str) -> Option<&str> {
+    // (what lies below the line and is a part of it stands further in)
+    let (mut end, mut least) = (before.len(), usize::MAX);
+    loop {
+        let start = before[..end].rfind('\n').map_or(0, |it| it + 1);
+        let line = &before[start..end];
+        let words = line.trim_start();
+        let depth = line.len() - words.len();
+        let words = words.strip_prefix("unfoldable ").unwrap_or(words);
+        let words = words.strip_prefix("pub ").unwrap_or(words);
+        if words.starts_with("from ") && (end == before.len() || depth < least) {
+            let all = &before[end - words.len()..];
+            let (module, _) = (all["from ".len()..].split_once(" use"))
+                .filter(|(_, list)| list.starts_with(char::is_whitespace))?;
+            return module.split_whitespace().next();
+        }
+        // (the line of the place itself may hold nothing yet but the space before it)
+        if !words.is_empty() || end == before.len() {
+            least = least.min(depth);
+        }
+        if least == 0 || start == 0 {
+            return None;
+        }
+        end = start - 1;
     }
 }
 
@@ -353,7 +417,41 @@ fn in_the_hole(text: &str, hole: Span) -> &str {
 /// The one file of an editor analysis.
 const FILE: FileId = FileId(0);
 
+/// The most threads of [`FrontEnd::side_by_side`]: each holds a session, with its memory.
+const SIDE_BY_SIDE: usize = 8;
+
 impl FrontEnd for Surface {
+    /// (What a host gave this front end is for the host's own thread.)
+    fn side_by_side(&self, count: usize, work: &(dyn Fn(&dyn FrontEnd, usize) + Sync)) -> bool {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = threads.min(SIDE_BY_SIDE).min(count);
+        if threads < 2 || self.resolver.is_some() || self.enablers.is_some() || self.keeps {
+            return false;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (next, options) = (&next, &self.options);
+        let one = move || {
+            let mut options = options.clone();
+            options.limits.stack =
+                antt_terms::StackBudget::at_thread_entry(antt_terms::STACK_BYTES);
+            let surface = Surface::under(options);
+            loop {
+                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if at >= count {
+                    break;
+                }
+                work(&surface, at);
+            }
+        };
+        std::thread::scope(|scope| {
+            let start = |_: &usize| {
+                let thread = std::thread::Builder::new().stack_size(antt_terms::STACK_BYTES);
+                // (there may be no room for one more stack: those that did start do all of it)
+                thread.spawn_scoped(scope, one).is_ok()
+            };
+            (0..threads).filter(start).count() > 0
+        })
+    }
     fn name(&self) -> &str {
         "surface"
     }
@@ -365,16 +463,129 @@ impl FrontEnd for Surface {
         Box::new(self.analysis(path, text))
     }
     fn analyze_near(&self, path: &str, text: &str, at: u32, asked: bool) -> Box<dyn Analysis> {
-        // (right behind a word, the word is meant)
-        let behind = (text.as_bytes().get(at as usize)).is_none_or(u8::is_ascii_whitespace);
-        let at = at.saturating_sub(behind.into());
-        let (at, resolver) = (
-            Some((Span::at(at as usize), asked)),
-            (self.resolver.as_deref(), self.held.as_deref()),
-        );
-        let how = (self.enablers.as_ref(), self.keeps, at);
-        let opts = self.options.clone();
-        Box::new(analyze_in(path.as_ref(), text, opts, resolver, how))
+        Box::new(self.analysis_near(path, text, at, asked))
+    }
+    /// The modules of each library of the project from which that of `declared` can be reached. (A host that finds modules in its own way has no project
+    /// file, so none are listed.)
+    fn files_naming(&self, path: &str, declared: Option<&str>) -> Result<Vec<String>, String> {
+        if self.resolver.is_some() {
+            return Ok(Vec::new());
+        }
+        let Some(project) = crate::project::Project::locate(path.as_ref())? else {
+            return Ok(Vec::new());
+        };
+        let holding = declared.and_then(|it| project.library_holding(it.as_ref()));
+        let mut files = Vec::new();
+        for (at, library) in project.libraries.iter().enumerate() {
+            let reaches = holding.is_none_or(|it| project.reachable(at).contains(&it));
+            let Some(src) = library.src().filter(|_| reaches) else {
+                continue;
+            };
+            let listed = session::module_files(src)
+                .map_err(|e| format!("cannot list the modules of `{}`: {e}", library.name))?;
+            files.extend(listed.iter().map(|it| it.display().to_string()));
+        }
+        Ok(files)
+    }
+    /// On the list of a line `from m use a, b`, what `m` offers; behind `x.`, the fields of `x`; elsewhere the names in scope, by an analysis of the text with a
+    /// hole in place of what is being written: `f x ` is no term yet, and `f x ?` is one.
+    fn names_to_write(&self, path: &str, text: &str, at: u32) -> Option<antt_ide::Offered> {
+        let at = at as usize;
+        let of_a_name = |c: &char| crate::token::is_name_char(*c) || matches!(c, '.' | '«' | '»');
+        let length = |word: &mut dyn Iterator<Item = char>| -> usize {
+            word.take_while(of_a_name).map(char::len_utf8).sum()
+        };
+        let from = at - length(&mut text[..at].chars().rev());
+        let written = antt_ide::Span::new(from, at);
+        // (a number, and what is to be a new name)
+        let before = text[..from].trim_end();
+        if text[from..at].starts_with(|c: char| c.is_ascii_digit())
+            || before.split_whitespace().next_back() == Some("as")
+        {
+            return None;
+        }
+        if let Some(module) = listed_from(&text[..from]) {
+            // (a glob, `from m use *`, is refused for most modules. These names come as `it.a`)
+            // (a module below the file's own is one by its `mod` line)
+            let is_a_child = |line: &&str| {
+                let words = line.strip_prefix("pub ").unwrap_or(line);
+                words.starts_with("mod ") && words.split_whitespace().count() == 2
+            };
+            let children = text.lines().filter(is_a_child);
+            let line = children.map(|it| format!("{it}\n")).collect::<String>()
+                + &format!("use {module} as it\n");
+            let analysis = self.analysis_near(path, &line, 0, false);
+            let all = analysis.names_at(line.len() as u32).into_iter();
+            let names = all
+                .filter_map(|(name, kind)| Some((name.strip_prefix("it.")?.to_owned(), kind)))
+                // (what stands in a module or a data type of `m` is not listed there)
+                .filter(|(name, _)| !name.contains('.'))
+                .collect();
+            return Some(antt_ide::Offered { written, names });
+        }
+        let until = at + length(&mut text[at..].chars());
+        // (behind a dot, where a hole cannot stand, a label that is no field's: what refuses it knows those that are)
+        let dot = text[from..at].rfind('.').map(|it| from + it);
+        let with = |from: usize, it: &str| {
+            let with_it = format!("{}{it}{}", &text[..from], &text[until..]);
+            let with_it =
+                defined_at(&with_it, from as u32, self.options.limits.stack).unwrap_or(with_it);
+            self.analysis_near(path, &with_it, from as u32, false)
+        };
+        let analysis = match dot {
+            Some(dot) => with(dot, ".no-field-is-named-so"),
+            // (`?ℓ0` is a hole where a term is read, and a blank where a level is, which has no holes)
+            None => with(from, "?ℓ0"),
+        };
+        // (a comment or a quoted text that holds the place holds the hole too)
+        let next = (analysis.tokens).partition_point(|t| t.span.start <= from as u32);
+        let quiet = |t: &Token| matches!(t.kind, TokenKind::Comment | TokenKind::String);
+        let holding = analysis.tokens[..next].last();
+        if holding.is_some_and(|t| quiet(t) && (from as u32) < t.span.end) {
+            return None;
+        }
+        if let Some(dot) = dot {
+            let there = |analysis: &SurfaceAnalysis| {
+                let mut all = analysis.no_such_field.iter();
+                all.find_map(|(at, there)| match there {
+                    // (this refusal is of the whole projection, and those of a label are at the label)
+                    FieldsThere::Counted(count) if at.start <= dot as u32 => {
+                        Some(Some((0..*count).map(|k| k.to_string()).collect()))
+                    }
+                    FieldsThere::Named(fields) if at.start == dot as u32 => {
+                        Some(Some(fields.clone()))
+                    }
+                    FieldsThere::Numbered if at.start == dot as u32 => Some(None),
+                    _ => None,
+                })
+            };
+            let fields = match there(&analysis) {
+                Some(None) => there(&with(dot, &format!(".{TOO_GREAT}"))).flatten(),
+                told => told.flatten(),
+            };
+            if let Some(fields) = fields {
+                let names = (fields.into_iter().map(|it| (it, TokenKind::Projection))).collect();
+                let written = antt_ide::Span::new(dot + 1, at);
+                return Some(antt_ide::Offered { written, names });
+            }
+            // (a term in parentheses: no name of a module's or a type's item begins so)
+            if dot == from {
+                return None;
+            }
+        }
+        let mut names = analysis.names_at(from as u32);
+        // (the name of what antt made itself, which no text can write)
+        names.retain(|(name, _)| !name.contains('@'));
+        Some(antt_ide::Offered { written, names })
+    }
+    fn is_plain_name(&self, word: &str) -> bool {
+        let is_the_word =
+            |t: &crate::token::Token| t.kind == TokKind::Name && t.span == Span::new(0, word.len());
+        !word.contains(['◌', '«'])
+            && crate::token::lex(word).is_ok_and(|toks| {
+                let mut words = toks.toks.iter().filter(|t| !t.kind.is_virtual());
+                words.next().is_some_and(is_the_word) && words.all(|t| t.kind == TokKind::Eof)
+            })
     }
     fn format(&self, path: &str, text: &str) -> Result<Option<String>, String> {
         // (a text that is no module is formatted with no plug-in)
@@ -403,6 +614,8 @@ impl FrontEnd for Surface {
 /// Everything precomputed from one check of the file, as [`session::try_check_with`] makes it; the answers are plain data, unless the session is kept.
 pub struct SurfaceAnalysis {
     tokens: Vec<Token>,
+    /// [`Analysis::outline`]
+    outline: Vec<Symbol>,
     /// the text whose types were recorded, if not all were
     typed: Option<Span>,
     /// then, all the places that have types
@@ -463,6 +676,8 @@ pub struct SurfaceAnalysis {
     /// offset: a parenthesis hovers as the term it encloses (the syntax tree keeps no node for it)
     parens: Map<u32, (u32, u32)>,
     diagnostics: Vec<Diagnostic>,
+    /// the refused projections, each with what could stand behind its dot
+    no_such_field: Vec<(Span, FieldsThere)>,
     /// why the analysis could not begin or could not go on ([`Analysis::refused`])
     refused: Option<String>,
     /// each hole's span with its goals (several when it was elaborated in several branches of a
@@ -483,6 +698,45 @@ pub struct SurfaceAnalysis {
     /// [`Analysis::caught`]: what the check caught ([`session::Checked::all_caught`]). This is the road on which types are recorded for
     /// the editor, so a panic in the run that records them is heard here
     caught: Vec<antt_ide::Caught>,
+}
+
+/// What can be projected from a term.
+enum FieldsThere {
+    /// the fields of its record type that can be named there
+    Named(Vec<String>),
+    /// the components of its `×` type, whose number the refusal of a label does not say
+    Numbered,
+    /// so many components: said where [`TOO_GREAT`] was asked for
+    Counted(usize),
+}
+
+/// The number of no component of any `×` type.
+const TOO_GREAT: u32 = 999_999;
+
+impl FieldsThere {
+    /// Read off the refusal of a projection.
+    fn told_by(e: &crate::elab::error::ElabError) -> Option<FieldsThere> {
+        use crate::matter::type_mismatch::{FieldNamedBy, Finding};
+        let crate::matter::Matter::TypeMismatch(found) = e.message.matter()? else {
+            return None;
+        };
+        let named = |fields: &[crate::matter::NamedItem]| {
+            FieldsThere::Named(fields.iter().map(|it| it.spelled().to_owned()).collect())
+        };
+        match &**found {
+            Finding::RecordHasNoField { fields, .. }
+            | Finding::HasNoField {
+                fields,
+                named_by: FieldNamedBy::Projection,
+                ..
+            } => Some(named(fields)),
+            Finding::FieldNameAtAProduct { .. } => Some(FieldsThere::Numbered),
+            Finding::ProductHasFewerComponents { asked, has, .. } if *asked == TOO_GREAT => {
+                Some(FieldsThere::Counted(*has))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A module's source as an analysis read it.
@@ -1288,6 +1542,9 @@ fn analyze_in(
     let saved = decls.iter().filter(|d| d.errors.is_empty()).map(steps);
     let saved = saved.fold(0, u64::saturating_add) / 5;
     let long = [false, slow > saved.max(1_000_000)].map(|slow| slow || many > 5_000_000);
+    let no_such_field = (decls.iter().flat_map(|d| &d.errors))
+        .filter_map(|e| Some((e.span, FieldsThere::told_by(e)?)))
+        .collect();
     for (k, d) in decls.iter().enumerate() {
         // (where a part of the text was put aside, these errors may come from that alone, and are left out)
         let until = decls.get(k + 1).map_or(u32::MAX, |next| next.span.start);
@@ -1817,8 +2074,10 @@ fn analyze_in(
             signatures: Default::default(),
         })
     });
+    let outline = parsed.map_or_else(Vec::new, |it| outline(text, it));
     SurfaceAnalysis {
         tokens,
+        outline,
         typed,
         untyped: untyped.unwrap_or_default(),
         long,
@@ -1850,6 +2109,7 @@ fn analyze_in(
         smallest: Default::default(),
         parens,
         diagnostics,
+        no_such_field,
         refused,
         goals: goal_hovers.into_sorted().collect(),
         smallest_goal: Default::default(),
@@ -1864,6 +2124,7 @@ impl SurfaceAnalysis {
     fn only(text: &str, message: String, project: Option<Located>) -> SurfaceAnalysis {
         SurfaceAnalysis {
             tokens: Vec::new(),
+            outline: Vec::new(),
             typed: None,
             untyped: Vec::new(),
             long: [false; 2],
@@ -1894,6 +2155,7 @@ impl SurfaceAnalysis {
             nodes: Vec::new(),
             smallest: Default::default(),
             parens: Map::default(),
+            no_such_field: Vec::new(),
             diagnostics: vec![Diagnostic {
                 span: antt_ide::Span::visible(text, 0, 0),
                 severity: Severity::Error,
@@ -1974,6 +2236,101 @@ fn children_of(
             Some((toks.span(name), site))
         })
         .collect()
+}
+
+/// [`Analysis::outline`] of `text`, from its tree.
+fn outline(text: &str, (toks, cst): (&Tokens, &Cst)) -> Vec<Symbol> {
+    let mut out: Vec<Symbol> = Vec::new();
+    // the last symbol under each parent
+    let mut latest: Map<Option<u32>, u32> = Map::default();
+    let push = |out: &mut Vec<Symbol>, name, kind, (first, last), parent| {
+        let at = out.len() as u32;
+        out.push(Symbol {
+            name: toks.span(name).text(text).to_owned(),
+            kind,
+            span: toks.span(first).join(toks.span(last)).into(),
+            name_span: toks.span(name).into(),
+            parent,
+        });
+        at
+    };
+    // (a stack and not recursion: blocks nest as deep as the text does)
+    let mut todo: Vec<(cst::DeclId, Option<TokIx>, Option<u32>)> = Vec::new();
+    todo.extend(cst.file.iter().rev().map(|d| (*d, None, None)));
+    while let Some((d, marks, parent)) = todo.pop() {
+        let first = marks.unwrap_or_else(|| cst.first_of_a_decl(d));
+        let all = (first, cst.last_of_a_decl(d));
+        let mut inside = |block: &cst::Block<cst::DeclId>, parent| {
+            todo.extend(block.items.iter().rev().map(|d| (*d, None, parent)));
+        };
+        let symbol = match cst.decl(d) {
+            cst::Decl::Marked { inner, .. } => {
+                todo.push((*inner, Some(first), parent));
+                continue;
+            }
+            cst::Decl::Sig { name, .. } => {
+                push(&mut out, *name, TokenKind::Definition, all, parent)
+            }
+            // (a definition's clauses stand directly below its signature, or the scope checker refuses them)
+            cst::Decl::Def { wh, .. } => {
+                let of = latest.get(&parent).copied();
+                let of = of.filter(|at| out[*at as usize].kind == TokenKind::Definition);
+                if let Some(at) = of {
+                    out[at as usize].span.end = toks.span(all.1).end;
+                }
+                if let Some(block) = wh {
+                    inside(block, of.or(parent));
+                }
+                continue;
+            }
+            cst::Decl::Data(data) => {
+                let at = push(&mut out, data.name, TokenKind::DataType, all, parent);
+                for con in &data.cons.items {
+                    if let cst::ConDecl::Con { names, ty, .. } = con {
+                        for name in names {
+                            let all = (*name, cst.expr_toks(*ty).1);
+                            push(&mut out, *name, TokenKind::Constructor, all, Some(at));
+                        }
+                    }
+                }
+                at
+            }
+            cst::Decl::Record(record) => {
+                let at = push(&mut out, record.name, TokenKind::Record, all, parent);
+                for item in &record.fields.items {
+                    if let cst::FieldDecl::Field { public, name, .. } = item {
+                        let all = (public.unwrap_or(*name), cst.last_of_a_field(item));
+                        push(&mut out, *name, TokenKind::Field, all, Some(at));
+                    }
+                }
+                at
+            }
+            cst::Decl::Module {
+                name: Some(name),
+                body,
+                ..
+            } => {
+                let at = push(&mut out, *name, TokenKind::Module, all, parent);
+                inside(body, Some(at));
+                at
+            }
+            // (a block with no name declares for what is around it)
+            cst::Decl::Module { body, .. } | cst::Decl::Mutual(body) => {
+                inside(body, parent);
+                continue;
+            }
+            cst::Decl::Ruleset { name, .. } | cst::Decl::Bundle { name, .. } => {
+                push(&mut out, *name, TokenKind::Ruleset, all, parent)
+            }
+            cst::Decl::Fixity(_)
+            | cst::Decl::Use(_)
+            | cst::Decl::Mod { .. }
+            | cst::Decl::Open(_)
+            | cst::Decl::Unfolding { .. } => continue,
+        };
+        latest.insert(parent, symbol);
+    }
+    out
 }
 
 /// The file's colored tokens, in source order: reserved words, numerals and holes by their
@@ -2742,6 +3099,9 @@ impl Analysis for SurfaceAnalysis {
     }
     fn tokens(&self) -> Vec<Token> {
         self.tokens.clone()
+    }
+    fn outline(&self) -> Vec<Symbol> {
+        self.outline.clone()
     }
     fn other_files(&self) -> Vec<String> {
         let placed = self.placed.sorted().map(|(_, (path, _))| path);

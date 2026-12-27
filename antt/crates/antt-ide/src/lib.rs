@@ -149,6 +149,31 @@ pub struct Token {
     pub kind: TokenKind,
 }
 
+/// A declaration, as an outline of its file lists it ([`Analysis::outline`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Symbol {
+    /// The name as the text writes it where it is declared.
+    pub name: String,
+    /// The kind that a token of that name has.
+    pub kind: TokenKind,
+    /// All of the declaration: the marks in front of it, its signature, and the clauses that follow it directly.
+    pub span: Span,
+    /// The name where it is declared, inside `span`.
+    pub name_span: Span,
+    /// The declaration that this one is a part of, as a place in the same outline: always an earlier one. (An outline is a list, since blocks nest
+    /// as deep as a text does, and a tree of them would be freed by a recursion.)
+    pub parent: Option<u32>,
+}
+
+/// The names that can be written at a place ([`FrontEnd::names_to_write`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Offered {
+    /// what has been written of the name so far, up to the place: a name that is chosen is to stand there instead
+    pub written: Span,
+    /// each with the kind that a token of it has, the likeliest first
+    pub names: Vec<(String, TokenKind)>,
+}
+
 /// Where a name is bound.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum DefSite {
@@ -327,6 +352,12 @@ pub trait Analysis {
     fn diagnostics(&self) -> Vec<Diagnostic>;
     /// In source order, non-overlapping.
     fn tokens(&self) -> Vec<Token>;
+    /// What the file declares, for an outline: a constructor stands under its data type, a field under its record, a `where` block's helper
+    /// under its definition, and what a named block declares under the block. Each comes after its parent, and siblings in the text's order.
+    /// Empty for a front end that keeps no outline, and for a text that did not parse. One that wraps another's analysis passes it on.
+    fn outline(&self) -> Vec<Symbol> {
+        Vec::new()
+    }
     /// The binding site(s) of the identifier (or operator part) containing `offset`: none when
     /// unknown, several when the name is not yet disambiguated (an overloaded constructor
     /// before elaboration picks one).
@@ -411,6 +442,11 @@ pub struct Caught {
 
 /// A language front end, as the server sees it.
 pub trait FrontEnd {
+    /// Calls `work` with each number below `count`, once, on several threads at a time, each with a front end that answers as this one does. It returns when all
+    /// the calls have. `false`: this front end works on one thread only, or cannot start another, and has called nothing.
+    fn side_by_side(&self, _count: usize, _work: &(dyn Fn(&dyn FrontEnd, usize) + Sync)) -> bool {
+        false
+    }
     /// A short name for logs (`"core"`, `"surface"`).
     fn name(&self) -> &str;
     /// Whether this front end reads this file. The convention is by path alone: `.antt` for the
@@ -423,6 +459,21 @@ pub trait FrontEnd {
     /// [`Self::analyze`], but hovers and definitions may be missing away from byte `at` ([`Analysis::answers_at`]). With `asked`, they are all there at `at`.
     fn analyze_near(&self, path: &str, text: &str, _at: u32, _asked: bool) -> Box<dyn Analysis> {
         self.analyze(path, text)
+    }
+    /// The files on disk in which a name that the file `declared` declares may be written, as far as the project of the file `path` goes, for a search
+    /// of all its uses. `declared`: `None` for a name that is declared in no file ([`DefSite::BuiltIn`], [`DefSite::Built`]). `path` and `declared` may be
+    /// missing from the answer. Empty for a front end whose files name no other file. `Err`: why the files cannot be listed.
+    fn files_naming(&self, _path: &str, _declared: Option<&str>) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    /// Whether `word` alone, as it is written, can be the name of a declaration: one word that is not reserved, and no operator with places for arguments.
+    /// `false` everywhere for a front end whose names the server is not to change.
+    fn is_plain_name(&self, _word: &str) -> bool {
+        false
+    }
+    /// The names that can be written at byte `at` of `text`, which is on a boundary of characters. `None` where no name is to be offered, and everywhere for a front end that offers none.
+    fn names_to_write(&self, _path: &str, _text: &str, _at: u32) -> Option<Offered> {
+        None
     }
     /// The canonically formatted text. `None`: this front end has no formatter, or `text` does not
     /// parse, which a diagnostic says. `Err`: why a text that parses is not formatted.
