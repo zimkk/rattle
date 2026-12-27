@@ -21,6 +21,7 @@ after_tree input = past (get_or (group_len input) (token_len input)) input
 abbrev pub ends_in_semicolon : Test
 ends_in_semicolon =
     next "use"
+    or next "ghost"
     or next "type"
     or next "static"
     or next "const" and (second_is Identifier or second "_")

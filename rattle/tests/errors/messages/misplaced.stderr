@@ -1,0 +1,13 @@
+error: only an `asm fn` has a `for` clause, and it has just one
+ --> misplaced.rt:7:5
+  |
+7 |     for "x86-64-v3" { machine_code [ ret ] }
+  |     ^^^
+
+error: `main`, an `async fn` and a trait's method can't be `extern "C"`
+  --> misplaced.rt:11:25
+   |
+11 |     async extern "C" fn inner() {}
+   |                         ^^^^^
+
+found 2 errors

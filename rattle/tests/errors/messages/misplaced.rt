@@ -1,0 +1,12 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+trait Shown {}
+
+fn has_a_clause_for_a_target() -> impl Shown
+    for "x86-64-v3" { machine_code [ ret ] }
+{}
+
+fn has_an_extern_async_function() {
+    async extern "C" fn inner() {}
+}

@@ -686,7 +686,7 @@ fn at_bound(parser: &Parser<'_>) -> bool
     parser.at(Lifetime)
         || parser.at(OpenParen)
         || parser.at(Question)
-        || parser.at(For)
+        || (parser.at(For) && parser.second_is(Lt))
         || (parser.at(Use) && parser.second_is(Lt))
         || (at_plain_path(parser) && !at_clause(parser) && !at_logic(parser))
 }
