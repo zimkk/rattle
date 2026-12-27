@@ -221,7 +221,8 @@ Besides [what both dialects lack](../../docs/REFERENCE.md#what-is-missing), it r
 - **A closure's `as_ref()` or `borrow()` whose type is decided only after the closure,** as in `let bytes: &[u8] = run(|| text.as_ref())`. So is a `?` in such a closure that returns a `Poll`. Write the closure's result.
 - **`Sized` under another name,** as after `use std::marker::Sized as Fixed`.
 - **`extern` with no ABI,** `(..) = t`, or `|a||b| b` with no space between the two closures.
-- **An `include_str!` whose path comes from a macro,** as by `concat!`, a `$name` or another file's rule. Included files are read before any macro expands.
+- **An `include_str!` or `include_bytes!` whose path comes from a macro,** as by `concat!`, a `$name` or another file's rule. Included files are read before any macro expands.
+- **Including a file of a few megabytes,** unless `--max-macro-steps` is raised. Each byte of its text counts as a step, and up to four do for a byte in `include_bytes!`.
 - **Some calls of a macro that another macro defines,** if a later `macro_rules!` has the same name. One in a body works, unless it writes an item.
 - **Importing a macro or one of `core`'s traits under a built-in derive's name,** as in `Hasher as Hash`.
 - **A few forms around macros.** A format's argument can't be named by a keyword, and a `cfg` can't leave out an argument or an element that is in parentheses. A block that a macro writes can't import a macro over an outer one of that name. A macro's call that is passed as an `$e:expr` has to write an expression, even in `$e;`, so pass it as `tt`s. A `mod name;` in a macro has [limits of its own](../../docs/MACROS.md#modules-with-files).

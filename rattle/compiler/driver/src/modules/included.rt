@@ -4,8 +4,8 @@
 //! The files that a source includes. They are read with it, before any macro is expanded.
 
 use super::paths::{folder_of, within};
-use super::read_source;
 use files::Files;
+use limits::MAX_FILE_BYTES;
 use resolve::Surroundings;
 use syntax::TokenKind::{OpenBrace, OpenBracket, OpenParen};
 use syntax::{escapes, token_after};
@@ -15,13 +15,14 @@ use syntax::{escapes, token_after};
 pub(super) fn surroundings<F: Files>(files: &F, top: &str, path: &str, text: &str) -> Surroundings {
     let (mut included, mut included_paths, mut rest) = (Vec::new(), Vec::new(), text);
     while let Some((before, after)) = rest.split_once('!') {
-        if before.trim_end().ends_with("include_str")
+        if includes_file(before.trim_end())
             && let Some(written) = literal_argument(after)
             && let Some(full) = within(top, folder_of(path), written.as_str())
-            && let Ok(source) = &read_source(files, full.as_str())
+            && let Ok(contents) = files.read(full.as_str())
+            && contents.len() <= MAX_FILE_BYTES as usize
         {
-            included.push((written.clone(), String::from(source.as_str())));
-            included_paths.push(full.clone());
+            included.push((written, contents));
+            included_paths.push(full);
         }
         rest = after;
     }
@@ -30,6 +31,11 @@ pub(super) fn surroundings<F: Files>(files: &F, top: &str, path: &str, text: &st
         included,
         included_paths,
     }
+}
+
+/// Whether this ends with the name of a macro that includes a file.
+fn includes_file(text: &str) -> bool {
+    text.ends_with("include_str") || text.ends_with("include_bytes")
 }
 
 /// `call` follows the `!`.

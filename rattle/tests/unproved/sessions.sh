@@ -230,6 +230,11 @@ sleep 5
 rebuild 52
 printf 6 > digit
 rebuild 54
+program 'fn main() -> u8 { include_bytes!("digit")[0] }' 54
+sleep 5
+rebuild 54
+printf 7 > digit
+rebuild 55
 
 # The executable is running, or has become a link to a file, which stays as it was.
 echo '#![dialect(Rust)] use core::hint::black_box; fn main() -> u8 { while black_box(true) {} 60 }' > app.rt
