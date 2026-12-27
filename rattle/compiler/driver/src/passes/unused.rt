@@ -1,0 +1,141 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The values that a body's statements drop, though they were most likely meant to be used.
+
+use crate::batch::Member;
+use crate::checked::name_of;
+use crate::error::{Error, Failure, Unused};
+use crate::scope::Scope;
+use base::{ItemId, Span};
+use typeck::{BinaryOp, Callee, ExprKind, Tree};
+use types::proved::Inference;
+use types::{Head, ItemKind, Items, LangItem, Origin, Owner, Scalar, Ty};
+
+const ARITHMETIC: &str = "arithmetic operation";
+const BITWISE: &str = "bitwise operation";
+const COMPARISON: &str = "comparison";
+const LOGICAL: &str = "logical operation";
+const UNARY: &str = "unary operation";
+
+/// They replace any that an earlier try of the same item left.
+pub fn note(
+    scope: &Scope,
+    inference: &Inference,
+    tree: &Tree,
+    member: &Member,
+    out: &mut Vec<Failure>,
+) {
+    out.retain(|it| it.item != member.id);
+    let mut errors = Vec::new();
+    for (kind, ty, span) in tree.dropped() {
+        add(scope, inference, kind, ty, span, &mut errors);
+    }
+    if !errors.is_empty() {
+        out.push(Failure::of_all(member.id, errors).counted_from(member.span.start()));
+    }
+}
+
+fn add(
+    scope: &Scope,
+    inference: &Inference,
+    kind: ExprKind,
+    ty: Ty,
+    span: Span,
+    out: &mut Vec<(Span, Error)>,
+) {
+    if !inference.table().has(ty) {
+        return;
+    }
+    let head = inference.head(ty);
+    if matches!(head, Head::Never | Head::Scalar(Scalar::Unit)) {
+        return;
+    }
+    if let Head::Named(id) = head {
+        if let Some(unused) = of_type(scope, id) {
+            out.push((span, Error::Unused(unused)));
+            return;
+        }
+        add_marked(scope, id, false, span, out);
+    }
+
+    if let Some(operation) = of_operator(scope, kind) {
+        out.push((span, Error::Unused(Unused::Operation(operation))));
+    } else if let ExprKind::Call(Callee::Item(id, _) | Callee::Dyn(id, _), _) = kind {
+        add_marked(scope, id, true, span, out);
+    }
+}
+
+fn of_type(scope: &Scope, id: ItemId) -> Option<Unused> {
+    let items = scope.definitions.items();
+    if items.lang(LangItem::Result) == Some(id) {
+        return Some(Unused::Result);
+    }
+    let ItemKind::Type(data) = items.find(id)?.kind() else {
+        return None;
+    };
+    match data.origin() {
+        Origin::Coroutine(_) => Some(Unused::Future),
+        _ => None,
+    }
+}
+
+/// In the words of rustc. An operator on anything but scalars is a call.
+fn of_operator(scope: &Scope, kind: ExprKind) -> Option<&'static str> {
+    use BinaryOp::{Add, BitAnd, BitOr, BitXor, Div, Mul, Rem, Shl, Shr, Sub};
+
+    match kind {
+        ExprKind::And(..) | ExprKind::Or(..) => Some(LOGICAL),
+        ExprKind::Unary(..) => Some(UNARY),
+        ExprKind::Binary(op, ..) => Some(match op {
+            Add | Sub | Mul | Div | Rem => ARITHMETIC,
+            BitAnd | BitOr | BitXor | Shl | Shr => BITWISE,
+            _ => COMPARISON,
+        }),
+        ExprKind::Call(Callee::Item(id, _), _) => of_operator_trait(scope.definitions.items(), id),
+        _ => None,
+    }
+}
+
+fn of_operator_trait(items: &Items, method: ItemId) -> Option<&'static str> {
+    use LangItem::{
+        Add, BitAnd, BitOr, BitXor, Div, LoosePartialEq, LoosePartialOrd, Mul, Neg, Not, PartialEq,
+        PartialOrd, Rem, Shl, Shr, Sub,
+    };
+
+    let ItemKind::Function(signature) = items.find(method)?.kind() else {
+        return None;
+    };
+    let Owner::Trait(id, _) = signature.owner() else {
+        return None;
+    };
+    match items.find(id)?.lang()? {
+        PartialEq | PartialOrd | LoosePartialEq | LoosePartialOrd => Some(COMPARISON),
+        Add | Sub | Mul | Div | Rem => Some(ARITHMETIC),
+        BitAnd | BitOr | BitXor | Shl | Shr => Some(BITWISE),
+        Neg | Not => Some(UNARY),
+        _ => None,
+    }
+}
+
+/// Only the source has the attribute, so this adds each item that the source has.
+fn add_marked(
+    scope: &Scope,
+    item: ItemId,
+    is_returned: bool,
+    span: Span,
+    out: &mut Vec<(Span, Error)>,
+) {
+    if scope.definitions.is_local(item) {
+        let name = name_of(scope.definitions.items(), &[], item);
+        out.push((
+            span,
+            Error::Unused(Unused::Marked {
+                item,
+                name,
+                is_returned,
+                reason: None,
+            }),
+        ));
+    }
+}

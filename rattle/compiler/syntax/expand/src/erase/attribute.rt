@@ -137,7 +137,7 @@ pub(super) fn role_of(name: &str, next: &str, third: &str) -> Role {
         "cfg" => Role::Condition,
         "cfg_attr" => Role::Conditional,
         "test" => Role::Test,
-        // There are no lints.
+        // Only the driver reads a lint, from the text as it was.
         "allow" | "automatically_derived" | "deny" | "deprecated" | "expect" | "forbid" | "warn" =>
             Role::Inert,
         // The build sets the limits.

@@ -183,10 +183,14 @@ impl<'a> Demands<'a, '_, '_> {
             arguments,
             progress,
             mut claims,
+            mut unused,
             early,
             ..
         } = typed;
         self.scratch.claims.append(&mut claims);
+        // A constant may have needed the item's body before.
+        self.scratch.unused.retain(|it| it.item != member.id);
+        self.scratch.unused.append(&mut unused);
         match self.claim_header(member.id, &mut out) {
             Ok(known) => self.after_check(Found { member, known }, out, arguments, progress, early),
             Err(failure) => failed(out, failure),

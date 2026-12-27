@@ -1,0 +1,153 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Which statements drop a value that they should use. Each ` !` in a text is where a warning points.
+
+use driver::Session;
+use engine::Mode;
+use files::Memory;
+use limits::{CompilationConfig, EffortConfig};
+use pool::Pool;
+
+const ROOT: &str = "src/lib.rt";
+
+const INNER: &str = "src/inner.rt";
+
+const PRELUDE: &str = "
+    #[lang = \"prelude\"] pub mod prelude { pub use crate::{Copy, Result, fails}; }
+    #[lang = \"copy\"] pub trait Copy {}
+    #[lang = \"result\"] pub enum Result<T, E> { Ok(T), Err(E) }
+    impl<T: Copy, E: Copy> Copy for Result<T, E> {}
+    pub fn fails() -> Result<u8, u8> { Result::Ok(1) }
+    macro_rules! same { ($($token:tt)*) => { $($token)* }; }
+";
+
+fn open(mode: Mode) -> Session {
+    let (limits, effort) = (CompilationConfig::default(), EffortConfig::default());
+    Session::new(mode, "core", limits, effort, Vec::new(), &[])
+}
+
+/// The texts of the root and of `inner`, which the root has to declare, with a `!` before each warning.
+fn marked(session: &mut Session, root: &str, inner: &str) -> (String, String) {
+    let mut files = Memory::new();
+    files.insert(ROOT, root.as_bytes().to_vec());
+    files.insert(INNER, inner.as_bytes().to_vec());
+    let pool = Pool::new(1);
+    session.load(&files, ROOT, &pool).ok().expect("it loads");
+    if let Err(errors) = session.check(&pool) {
+        panic!("{errors:?}");
+    }
+
+    let (mut root, mut inner) = (String::from(root), String::from(inner));
+    let mut found = session.warnings();
+    found.reverse();
+    for warning in &found {
+        let module = session
+            .modules()
+            .iter()
+            .find(|it| it.id() == warning.module());
+        let text = match module.expect("it has a file").path() {
+            INNER => &mut inner,
+            _ => &mut root,
+        };
+        let (before, after) = text.split_at(warning.span().start() as usize);
+        *text = format!("{before}!{after}");
+    }
+    (root, inner)
+}
+
+fn check(expected: &str) {
+    let expected = format!("#![dialect(Rust)] {PRELUDE} {expected}");
+    let plain = expected.replace(" !", " ");
+    assert_eq!(marked(&mut open(Mode::OneShot), &plain, "").0, expected);
+}
+
+#[test]
+fn a_dropped_result_is_reported() {
+    for text in [
+        "fn f() { !fails(); }",
+        "fn f() { let _ = fails(); }",
+        "fn f() -> Result<u8, u8> { !fails(); fails() }",
+        "fn f() { !fails(); same! { !fails(); } !fails(); }",
+        "same! { fn f() { !fails(); } }",
+        "const fn g() -> Result<u8, u8> { Result::Ok(1) }
+         const fn f() -> u8 { !g(); 1 } const C: u8 = f();",
+        "fn f(a: u8, b: u8) { !a == b; !a < b; !a & b; a; }",
+    ] {
+        check(text);
+    }
+}
+
+#[test]
+fn a_mark_is_read_from_the_source() {
+    for text in [
+        "#[must_use] fn g() -> u8 { 1 } fn f() { !g(); }",
+        "#[must_use = \"why\"] struct S; impl Copy for S {} fn g() -> S { S } fn f() { !g(); }",
+        "struct S; impl S { #[must_use] fn g(&self) -> u8 { 1 } fn h(&self) -> u8 { 1 } }
+         fn f(s: &S) { !s.g(); s.h(); }",
+        "#[must_use] fn g() {} fn f() { g(); }",
+        "trait T { #[must_use] fn g(&self) -> u8; } fn f<A: T>(a: &A) { !a.g(); }",
+    ] {
+        check(text);
+    }
+}
+
+#[test]
+fn an_attribute_allows_it() {
+    for text in [
+        "#[allow(unused_must_use)] fn f() { fails(); } fn g() { !fails(); }",
+        "#[allow(unused)] mod m { fn f() { crate::fails(); } } fn g() { !fails(); }",
+        "#[expect(unused_must_use)] fn f() ensures { result ≡ result } { fails(); }",
+        "#[allow(dead_code)] fn f() { !fails(); }",
+        "fn f() { #[allow(unused_must_use)] fails(); !fails(); }",
+        "fn f() { #[allow(unused_must_use)] { fails(); } !fails(); }",
+        "#[allow(warnings)] fn f() { if true { fails(); } else { fails(); } fails(); }",
+    ] {
+        check(text);
+    }
+}
+
+#[test]
+fn an_attribute_reaches_the_modules_below() {
+    let inner = "fn f() { crate::fails(); }";
+    for (attribute, item, expected) in [
+        ("", "mod inner;", "fn f() { !crate::fails(); }"),
+        (
+            "#![allow(unused)]",
+            "mod inner;",
+            "fn f() { crate::fails(); }",
+        ),
+        (
+            "",
+            "#[allow(unused_must_use)] mod inner;",
+            "fn f() { crate::fails(); }",
+        ),
+        (
+            "",
+            "#[allow(unused_must_use)] mod other {} mod inner;",
+            "fn f() { !crate::fails(); }",
+        ),
+    ] {
+        let root = format!("{attribute} #![dialect(Rust)] {PRELUDE} {item}");
+        let found = marked(&mut open(Mode::OneShot), &root, inner);
+        assert_eq!(found.1, expected);
+    }
+}
+
+#[test]
+fn an_edit_changes_the_warnings() {
+    let (mut session, root) = (
+        open(Mode::Incremental),
+        format!("#![dialect(Rust)] {PRELUDE} mod inner;"),
+    );
+    for expected in [
+        "fn f() { !crate::fails(); }",
+        "fn f() { let _ = crate::fails(); }",
+        "fn f() { !crate::fails(); }",
+        "  fn f() { !crate::fails(); }",
+        "fn f() { !crate::fails(); !crate::fails(); }",
+    ] {
+        let found = marked(&mut session, &root, &expected.replace(" !", " "));
+        assert_eq!(found.1, expected);
+    }
+}

@@ -196,8 +196,13 @@ def _errors_test_impl(ctx):
 root=$PWD
 cd "$(dirname {source})"
 {command} "$(basename {source})" 2> $TEST_TMPDIR/errors
-[ $? = 1 ] && diff -u $root/{expected} $TEST_TMPDIR/errors
-""".format(command = " ".join(words), source = source.short_path, expected = expected.short_path)
+[ $? = {status} ] && diff -u $root/{expected} $TEST_TMPDIR/errors
+""".format(
+        command = " ".join(words),
+        source = source.short_path,
+        expected = expected.short_path,
+        status = 1 if ctx.attr.fails else 0,
+    )
     return _script(ctx, text, [rattle, source, expected] + interfaces + layouts)
 
 _errors_test = rule(
@@ -206,6 +211,7 @@ _errors_test = rule(
         "const_eval": attr.bool(default = True),
         "deps": attr.label_list(providers = [CrateInfo]),
         "expected": attr.label(allow_single_file = True),
+        "fails": attr.bool(default = True),
         "src": attr.label(allow_single_file = [".rs", ".rt"]),
         "_rattle": attr.label(default = "//bazel:rattle", executable = True, cfg = "target"),
     },
@@ -215,3 +221,7 @@ _errors_test = rule(
 def errors_test(**kwargs):
     """Checks that compiling `src` fails, and prints exactly `expected`."""
     _errors_test(**dict(kwargs))
+
+def warnings_test(**kwargs):
+    """Checks that compiling `src` succeeds, and prints exactly `expected`."""
+    _errors_test(**dict(kwargs, fails = False))

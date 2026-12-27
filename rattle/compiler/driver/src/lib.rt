@@ -28,6 +28,7 @@ mod front;
 mod imports;
 mod inspect;
 mod known;
+mod lints;
 mod macros;
 mod modules;
 mod outputs;
@@ -41,7 +42,7 @@ mod testing;
 
 pub use bodies::{Edited, KeptBodies, add_crossings};
 pub use codegen_interface::without_signatures;
-pub use error::{Diagnostic, Error, LackingField, Rule, Stop};
+pub use error::{Diagnostic, Error, LackingField, Rule, Stop, Unused};
 pub use imports::Loaded;
 pub use modules::{Change, LoadError, Module};
 pub use query::Key;

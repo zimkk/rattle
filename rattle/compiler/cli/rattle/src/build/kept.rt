@@ -268,20 +268,26 @@ impl Kept {
 
 /// Gives the last object, if the crate's own MIR is as it was.
 #[never_panics]
+#[unconfined]
 fn take_bodies(
     session: &mut Session,
     specialized: &mut Specialized,
     pool: &Pool,
 ) -> Result<Option<Arc<Object>>, String> {
     let outcome = session.bodies_again(&mut specialized.by_batch, pool);
-    specialized.take_edit(jobs::worded(session, outcome)?);
+    let edited = jobs::worded(session, outcome)?;
+    disk::warn(session)?;
+    specialized.take_edit(edited);
     Ok(specialized.object())
 }
 
 #[never_panics]
+#[unconfined]
 fn object_of(session: &mut Session, pool: &Pool) -> Result<Object, String> {
     let outcome = session.object(pool);
-    jobs::worded(session, outcome)
+    let object = jobs::worded(session, outcome)?;
+    disk::warn(session)?;
+    Ok(object)
 }
 
 #[derive(Drop)]

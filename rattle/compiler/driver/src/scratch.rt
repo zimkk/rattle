@@ -3,6 +3,7 @@
 
 //! The passes' buffers, which a thread reuses from one item to the next.
 
+use crate::error::Failure;
 use crate::passes::Claim;
 use crate::passes::locations::Printed;
 use base::ItemId;
@@ -36,6 +37,8 @@ pub struct Scratch {
     pub(crate) claims: Vec<Claim>,
     /// Likewise, the locations that have been put in code.
     pub(crate) printed: Vec<Printed>,
+    /// Likewise, for each item, the values that its statements drop and may be meant to be used.
+    pub(crate) unused: Vec<Failure>,
     /// The constant that each item's body was seen to wait for, so that its next user needn't check it.
     pub(crate) awaited: HashMap<ItemId, ItemId>,
 }
@@ -74,6 +77,7 @@ impl Scratch {
             claims: Vec::new(),
             awaited: HashMap::new(),
             printed: Vec::new(),
+            unused: Vec::new(),
         })
     }
 
@@ -131,6 +135,7 @@ impl Scratch {
         self.claims.clear();
         self.awaited.clear();
         self.printed.clear();
+        self.unused.clear();
         self.borrowck.forget_items();
     }
 

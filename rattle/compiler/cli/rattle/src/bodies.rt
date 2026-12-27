@@ -38,6 +38,7 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         Ok(all) => all,
         Err(errors) => return Err(render::errors(&session, &errors)),
     };
+    disk::warn(&session)?;
     add_own_versions(&mut versions, &interface, &layouts);
     let parts = mir_library::to_parts(&bodies, false);
     let has_directory = arguments.export_output.is_some();
