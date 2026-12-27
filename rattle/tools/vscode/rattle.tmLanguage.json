@@ -1,0 +1,440 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Rattle",
+  "scopeName": "source.rattle",
+  "fileTypes": [
+    "rt"
+  ],
+  "patterns": [
+    {
+      "include": "#code"
+    }
+  ],
+  "repository": {
+    "code": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#attributes"
+        },
+        {
+          "include": "#contracts"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#lifetimes"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#definitions"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#macros"
+        },
+        {
+          "include": "#names"
+        },
+        {
+          "include": "#operators"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.rattle",
+          "match": "//(?:!|/(?!/)).*"
+        },
+        {
+          "name": "comment.line.double-slash.rattle",
+          "match": "//.*"
+        },
+        {
+          "include": "#block-comment"
+        }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.rattle",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [
+        {
+          "include": "#block-comment"
+        }
+      ]
+    },
+    "attributes": {
+      "name": "meta.attribute.rattle",
+      "begin": "#!?\\s*\\[",
+      "end": "\\]",
+      "patterns": [
+        {
+          "include": "#brackets"
+        },
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "name": "entity.other.attribute-name.rattle",
+          "match": "\\b[A-Za-z_]\\w*"
+        },
+        {
+          "include": "#operators"
+        }
+      ]
+    },
+    "brackets": {
+      "begin": "\\[",
+      "end": "\\]",
+      "patterns": [
+        {
+          "include": "#brackets"
+        },
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#lifetimes"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#names"
+        },
+        {
+          "include": "#operators"
+        }
+      ]
+    },
+    "contracts": {
+      "patterns": [
+        {
+          "comment": "ghost { .. }; and ghost name: { .. } = { .. };",
+          "begin": "\\bghost\\b",
+          "beginCaptures": {
+            "0": {
+              "name": "keyword.other.contract.rattle"
+            }
+          },
+          "end": "(?<=\\})(?!\\s*=)|(?=[;,)\\]])",
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "include": "#antt"
+            },
+            {
+              "include": "#clause-name"
+            },
+            {
+              "include": "#operators"
+            }
+          ]
+        },
+        {
+          "comment": "requires { .. }, ensures name { .. }",
+          "begin": "\\b(?:requires|ensures)\\b",
+          "beginCaptures": {
+            "0": {
+              "name": "keyword.other.contract.rattle"
+            }
+          },
+          "end": "(?<=\\})|(?=[;,)\\]])",
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "include": "#antt"
+            },
+            {
+              "include": "#clause-name"
+            },
+            {
+              "include": "#operators"
+            }
+          ]
+        },
+        {
+          "comment": "words that start a clause only before a brace or a name and a brace",
+          "begin": "\\b(?:always|canceled|panics_only_if|spec|total_if)\\b(?=\\s*(?:[A-Za-z_]\\w*\\s*)?\\{)",
+          "beginCaptures": {
+            "0": {
+              "name": "keyword.other.contract.rattle"
+            }
+          },
+          "end": "(?<=\\})|(?=[;,)\\]])",
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "include": "#antt"
+            },
+            {
+              "include": "#clause-name"
+            }
+          ]
+        },
+        {
+          "comment": "for \"..\" { .. }, a clause for another prover's text",
+          "begin": "\\bfor\\b(?=\\s*[bcr]{0,2}#*\\\")",
+          "beginCaptures": {
+            "0": {
+              "name": "keyword.other.contract.rattle"
+            }
+          },
+          "end": "(?<=\\})|(?=[;,)\\]])",
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "include": "#strings"
+            },
+            {
+              "include": "#antt"
+            }
+          ]
+        },
+        {
+          "begin": "\\bprove!(?=\\s*(?:\\{|$))",
+          "beginCaptures": {
+            "0": {
+              "name": "keyword.other.contract.rattle"
+            }
+          },
+          "end": "(?<=\\})|(?=[;,)\\]])",
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "include": "#antt"
+            }
+          ]
+        }
+      ]
+    },
+    "clause-name": {
+      "name": "entity.name.label.rattle",
+      "match": "\\b[A-Za-z_]\\w*"
+    },
+    "antt": {
+      "comment": "AnTT text up to the brace that closes it",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.begin.rattle"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.end.rattle"
+        }
+      },
+      "contentName": "meta.embedded.block.antt",
+      "patterns": [
+        {
+          "include": "#antt-text"
+        }
+      ]
+    },
+    "antt-text": {
+      "patterns": [
+        {
+          "include": "#antt-braces"
+        },
+        {
+          "include": "source.antt"
+        }
+      ]
+    },
+    "antt-braces": {
+      "begin": "\\{(?![-!])|(?<=\\.)\\{(?!-)",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#antt-text"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.other.raw.rattle",
+          "begin": "(?<!\\w)[bc]?r(#*)\\\"",
+          "end": "\\\"\\1"
+        },
+        {
+          "name": "string.quoted.double.rattle",
+          "begin": "(?:(?<!\\w)[bc])?\\\"",
+          "end": "\\\"",
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.rattle",
+          "match": "(?:(?<!\\w)b)?'(?:[^\\\\]|\\\\(?:x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F_]*\\}|.))'"
+        }
+      ]
+    },
+    "escapes": {
+      "name": "constant.character.escape.rattle",
+      "match": "\\\\(?:x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F_]*\\}|.|$)"
+    },
+    "lifetimes": {
+      "name": "storage.modifier.lifetime.rattle",
+      "match": "'\\w+"
+    },
+    "numbers": {
+      "name": "constant.numeric.rattle",
+      "match": "\\b[0-9](?:[0-9_]*\\.(?![.\\w])|[0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-])?\\w*)"
+    },
+    "definitions": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+(\\w+)",
+          "captures": {
+            "1": {
+              "name": "storage.type.rattle"
+            },
+            "2": {
+              "name": "entity.name.function.rattle"
+            }
+          }
+        },
+        {
+          "match": "\\b(struct|enum|trait|type|mod)\\s+(\\w+)",
+          "captures": {
+            "1": {
+              "name": "storage.type.rattle"
+            },
+            "2": {
+              "name": "entity.name.type.rattle"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "comment": "a keyword as a name",
+          "name": "variable.other.rattle",
+          "match": "\\br#\\w+"
+        },
+        {
+          "name": "keyword.control.rattle",
+          "match": "\\b(?:as|await|break|continue|do|else|for|if|in|loop|match|return|while|yield)\\b"
+        },
+        {
+          "name": "storage.type.rattle",
+          "match": "\\b(?:const|enum|extern|fn|let|macro|mod|static|struct|trait|type|use)\\b"
+        },
+        {
+          "name": "storage.modifier.rattle",
+          "match": "\\b(?:async|dyn|final|impl|move|mut|pub|ref|unsafe|where)\\b"
+        },
+        {
+          "name": "keyword.other.contract.rattle",
+          "match": "\\b(?:ensures|ghost|requires)\\b"
+        },
+        {
+          "name": "variable.language.rattle",
+          "match": "\\b(?:Self|crate|self|super)\\b"
+        },
+        {
+          "name": "constant.language.rattle",
+          "match": "\\b(?:_|false|true)\\b"
+        },
+        {
+          "name": "keyword.other.reserved.rattle",
+          "match": "\\b(?:abstract|become|box|gen|override|priv|try|typeof|unsized|virtual)\\b"
+        }
+      ]
+    },
+    "macros": {
+      "patterns": [
+        {
+          "name": "entity.name.function.macro.rattle",
+          "match": "\\b[A-Za-z_]\\w*!(?=\\s*[({\\[]|\\s+\\w)"
+        },
+        {
+          "comment": "a macro's variable",
+          "match": "(\\$\\w+)(?:\\s*(:)\\s*(\\w+))?",
+          "captures": {
+            "1": {
+              "name": "variable.parameter.rattle"
+            },
+            "2": {
+              "name": "keyword.operator.rattle"
+            },
+            "3": {
+              "name": "support.type.rattle"
+            }
+          }
+        }
+      ]
+    },
+    "names": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.rattle",
+          "match": "\\b(?:bool|char|f16|f32|f64|f128|i8|i16|i32|i64|i128|isize|str|u8|u16|u32|u64|u128|usize)\\b"
+        },
+        {
+          "name": "constant.other.rattle",
+          "match": "\\b[A-Z][A-Z0-9_]+\\b"
+        },
+        {
+          "name": "entity.name.type.rattle",
+          "match": "\\b[A-Z]\\w*"
+        },
+        {
+          "name": "entity.name.function.rattle",
+          "match": "\\b[a-z_]\\w*(?=\\s*(?:::\\s*<[^(){};]*>\\s*)?\\()"
+        },
+        {
+          "name": "variable.other.rattle",
+          "match": "\\b[A-Za-z_]\\w*"
+        }
+      ]
+    },
+    "operators": {
+      "name": "keyword.operator.rattle",
+      "match": "[-+*/%^&|!=<>:?@.]+"
+    }
+  }
+}

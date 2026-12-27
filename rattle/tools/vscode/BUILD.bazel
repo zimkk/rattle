@@ -1,0 +1,20 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "words_test",
+    size = "small",
+    srcs = ["words_test.sh"],
+    args = [
+        "$(rootpath rattle.tmLanguage.json)",
+        "$(rootpath //compiler/syntax:src/keyword.rt)",
+        "$(rootpath //compiler/syntax:src/glance.rt)",
+    ],
+    data = [
+        "rattle.tmLanguage.json",
+        "//compiler/syntax:src/glance.rt",
+        "//compiler/syntax:src/keyword.rt",
+    ],
+)
