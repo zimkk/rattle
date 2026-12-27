@@ -1,0 +1,66 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The part in Rust, `host.rs`. A proof assumes only that these functions are safe to call.
+
+#[rust_path = "process_host"]
+extern "Rust" {
+    pub(crate) type Command: Drop + Send + Sync;
+
+    #[rust_name = "Command::new"]
+    pub(crate) fn command(program: &[u8]) -> Command;
+
+    #[rust_name = "Command::arg"]
+    pub(crate) fn arg(command: &mut Command, value: &[u8]);
+
+    #[rust_name = "Command::env"]
+    pub(crate) fn env(command: &mut Command, name: &[u8], value: &[u8]);
+
+    #[rust_name = "Command::env_remove"]
+    pub(crate) fn env_remove(command: &mut Command, name: &[u8]);
+
+    #[rust_name = "Command::env_clear"]
+    pub(crate) fn env_clear(command: &mut Command);
+
+    #[rust_name = "Command::current_dir"]
+    pub(crate) fn current_dir(command: &mut Command, folder: &[u8]);
+
+    #[rust_name = "Command::redirect"]
+    #[unconfined]
+    pub(crate) fn redirect(command: &mut Command, stream: usize, kind: u32, descriptor: i32);
+
+    #[rust_name = "Command::start"]
+    #[unconfined]
+    pub(crate) fn start(command: &mut Command, captures: bool) -> Child;
+
+    pub(crate) type Text: Drop;
+
+    #[rust_name = "Command::shown"]
+    pub(crate) fn shown(command: &Command) -> Text;
+
+    #[rust_name = "Text::as_str"]
+    pub(crate) fn as_str(text: &Text) -> &str;
+
+    pub(crate) type Child: Drop + Send + Sync;
+
+    #[rust_name = "Child::failure"]
+    pub(crate) fn failure(child: &Child) -> i32;
+
+    #[rust_name = "Child::id"]
+    pub(crate) fn id(child: &Child) -> u32;
+
+    #[rust_name = "Child::take_pipe"]
+    pub(crate) fn take_pipe(child: &mut Child, stream: usize) -> i32;
+
+    #[rust_name = "Child::wait"]
+    #[unconfined]
+    pub(crate) fn wait(child: &mut Child) -> i64;
+
+    #[rust_name = "Child::poll"]
+    #[unconfined]
+    pub(crate) fn poll(child: &mut Child) -> i64;
+
+    #[rust_name = "Child::kill"]
+    #[unconfined]
+    pub(crate) fn kill(child: &mut Child) -> i32;
+}

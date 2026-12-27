@@ -1,0 +1,165 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use std::fmt::{self, Debug, Formatter};
+use std::fs::File;
+use std::io::{PipeReader, PipeWriter, Read, Result, Write};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd, RawFd};
+
+/// Where one of a child's standard streams leads.
+#[derive(Drop)]
+pub struct Stdio(Target);
+
+#[derive(Drop)]
+enum Target {
+    Inherited,
+    Null,
+    Piped,
+    Descriptor(OwnedFd),
+}
+
+impl Stdio {
+    /// The same stream as this program's.
+    pub fn inherit() -> Stdio {
+        Stdio(Target::Inherited)
+    }
+
+    /// `/dev/null`.
+    pub fn null() -> Stdio {
+        Stdio(Target::Null)
+    }
+
+    /// A new pipe, whose other end `Child` has.
+    pub fn piped() -> Stdio {
+        Stdio(Target::Piped)
+    }
+
+    /// As `host::redirect` takes it.
+    #[unconfined]
+    pub(crate) fn into_parts(self) -> (u32, i32) {
+        match self.0 {
+            Target::Inherited => (0, -1),
+            Target::Null => (1, -1),
+            Target::Piped => (2, -1),
+            Target::Descriptor(it) => (3, it.into_raw_fd()),
+        }
+    }
+}
+
+impl Debug for Stdio {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("Stdio { .. }")
+    }
+}
+
+impl From<OwnedFd> for Stdio {
+    fn from(it: OwnedFd) -> Stdio {
+        Stdio(Target::Descriptor(it))
+    }
+}
+
+macro_rules! can_be_stream {
+    ($($T:ty),*) => {$(
+        impl From<$T> for Stdio {
+            fn from(it: $T) -> Stdio {
+                Stdio(Target::Descriptor(OwnedFd::from(it)))
+            }
+        }
+    )*};
+}
+
+can_be_stream!(File, PipeReader, PipeWriter, ChildStdin, ChildStdout, ChildStderr);
+
+macro_rules! pipe_end {
+    ($(#[doc = $text:literal])* $Name:ident($End:ty)) => {
+        $(#[doc = $text])*
+        #[derive(Drop)]
+        pub struct $Name($End);
+
+        impl From<OwnedFd> for $Name {
+            fn from(it: OwnedFd) -> $Name {
+                $Name(<$End>::from(it))
+            }
+        }
+
+        impl From<$Name> for OwnedFd {
+            fn from(it: $Name) -> OwnedFd {
+                OwnedFd::from(it.0)
+            }
+        }
+
+        impl AsFd for $Name {
+            fn as_fd(&self) -> BorrowedFd<'_> {
+                self.0.as_fd()
+            }
+        }
+
+        impl AsRawFd for $Name {
+            fn as_raw_fd(&self) -> RawFd {
+                self.0.as_raw_fd()
+            }
+        }
+
+        impl IntoRawFd for $Name {
+            fn into_raw_fd(self) -> RawFd {
+                self.0.into_raw_fd()
+            }
+        }
+
+        impl Debug for $Name {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($Name), " { .. }"))
+            }
+        }
+    };
+}
+
+pipe_end! {
+    /// The end that this program writes. Dropping it ends the child's input.
+    ChildStdin(PipeWriter)
+}
+
+pipe_end! {
+    /// The end that this program reads.
+    ChildStdout(PipeReader)
+}
+
+pipe_end! {
+    /// The end that this program reads.
+    ChildStderr(PipeReader)
+}
+
+impl Write for ChildStdin {
+    #[unconfined]
+    fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for ChildStdout {
+    #[unconfined]
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize> {
+        self.0.read(buffer)
+    }
+
+    #[unconfined]
+    fn read_to_end(&mut self, bytes: &mut Vec<u8>) -> Result<usize> {
+        self.0.read_to_end(bytes)
+    }
+}
+
+impl Read for ChildStderr {
+    #[unconfined]
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize> {
+        self.0.read(buffer)
+    }
+
+    #[unconfined]
+    fn read_to_end(&mut self, bytes: &mut Vec<u8>) -> Result<usize> {
+        self.0.read_to_end(bytes)
+    }
+}

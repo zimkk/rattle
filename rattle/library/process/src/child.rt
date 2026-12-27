@@ -1,0 +1,150 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::host;
+use crate::status::ExitStatus;
+use crate::stdio::{ChildStderr, ChildStdin, ChildStdout};
+use std::fmt::{self, Debug, Formatter};
+use std::io::{Error, ErrorKind, Read, Result};
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::thread;
+
+/// What `host::poll` gives while the child runs.
+const RUNNING: i64 = i64::MIN;
+
+/// A program that was started. Dropping this neither ends the program nor waits for it.
+#[derive(Drop)]
+pub struct Child {
+    child: host::Child,
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+}
+
+impl Child {
+    #[unconfined]
+    pub(crate) fn new(mut child: host::Child) -> Result<Child> {
+        let failure = host::failure(&child);
+        if failure != 0 {
+            return Err(error_of(failure));
+        }
+        let stdin = pipe(&mut child, 0).map(ChildStdin::from);
+        let stdout = pipe(&mut child, 1).map(ChildStdout::from);
+        let stderr = pipe(&mut child, 2).map(ChildStderr::from);
+        Ok(Child {
+            child,
+            stdin,
+            stdout,
+            stderr,
+        })
+    }
+
+    pub fn id(&self) -> u32 {
+        host::id(&self.child)
+    }
+
+    /// Ends it at once, by `SIGKILL`. If it has ended already, this does nothing.
+    #[unconfined]
+    pub fn kill(&mut self) -> Result<()> {
+        match host::kill(&mut self.child) {
+            0 => Ok(()),
+            failure => Err(error_of(failure)),
+        }
+    }
+
+    /// Closes the child's input first, so that a child which reads all of it can end.
+    #[unconfined]
+    pub fn wait(&mut self) -> Result<ExitStatus> {
+        drop(self.stdin.take());
+        status_of(host::wait(&mut self.child))
+    }
+
+    /// `None` while it runs.
+    #[unconfined]
+    pub fn try_wait(&mut self) -> Result<Option<ExitStatus>> {
+        match host::poll(&mut self.child) {
+            RUNNING => Ok(None),
+            answer => Ok(Some(status_of(answer)?)),
+        }
+    }
+
+    /// Reads both pipes at once, since a child that fills one while we read the other would never end.
+    #[unconfined]
+    pub fn wait_with_output(mut self) -> Result<Output> {
+        drop(self.stdin.take());
+        let (stdout, stderr) = match (self.stdout.take(), self.stderr.take()) {
+            (Some(output), Some(errors)) => thread::join(|| rest_of(output), || rest_of(errors)),
+            (Some(output), None) => (rest_of(output), Ok(Vec::new())),
+            (None, Some(errors)) => (Ok(Vec::new()), rest_of(errors)),
+            (None, None) => (Ok(Vec::new()), Ok(Vec::new())),
+        };
+        let (stdout, stderr) = (stdout?, stderr?);
+        Ok(Output {
+            status: self.wait()?,
+            stdout,
+            stderr,
+        })
+    }
+}
+
+impl Debug for Child {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Child")
+            .field("id", &self.id())
+            .field("stdin", &self.stdin)
+            .field("stdout", &self.stdout)
+            .field("stderr", &self.stderr)
+            .finish()
+    }
+}
+
+/// How a program ended, and what it wrote.
+#[derive(Clone, PartialEq, Eq, Drop)]
+pub struct Output {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Debug for Output {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let mut all = f.debug_struct("Output");
+        all.field("status", &self.status);
+        for (name, bytes) in [("stdout", &self.stdout), ("stderr", &self.stderr)] {
+            match str::from_utf8(bytes) {
+                Ok(text) => all.field(name, &text),
+                Err(_) => all.field(name, bytes),
+            };
+        }
+        all.finish()
+    }
+}
+
+fn pipe(child: &mut host::Child, stream: usize) -> Option<OwnedFd> {
+    match host::take_pipe(child, stream) {
+        -1 => None,
+        descriptor => Some(unsafe { OwnedFd::from_raw_fd(descriptor) }),
+    }
+}
+
+#[unconfined]
+fn rest_of<R: Read + Drop>(mut reader: R) -> Result<Vec<u8>> {
+    let mut all = Vec::new();
+    reader.read_to_end(&mut all)?;
+    Ok(all)
+}
+
+/// A status and an error's number both fit in 16 bits.
+fn status_of(answer: i64) -> Result<ExitStatus> {
+    if answer < 0 {
+        return Err(error_of((answer.unsigned_abs() & 0xffff) as i32));
+    }
+    Ok(ExitStatus::new((answer & 0xffff) as i32))
+}
+
+fn error_of(failure: i32) -> Error {
+    if failure < 0 {
+        return Error::new(ErrorKind::InvalidInput, "nul byte found in provided data");
+    }
+    Error::from_raw_os_error(failure)
+}

@@ -1,0 +1,17 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel:rules.bzl", "rattle_library")
+
+rust_library(
+    name = "process_host",
+    srcs = ["host.rs"],
+    edition = "2024",
+)
+
+rattle_library(
+    name = "process",
+    rust_deps = [":process_host"],
+    deps = ["//library/std"],
+)
