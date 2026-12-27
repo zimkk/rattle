@@ -136,6 +136,45 @@ impl<T: Drop, I: Iterator<Item = T>> Peeking<I, T> {
     {
         if T::eq(self.peek()?, expected) { Self::next(self) } else { None }
     }
+
+    /// Passes the next item to `f`, and puts back what `f` gives in an `Err`.
+    pub fn next_if_map<R, F: FnOnce(T) -> Result<R, T> + Unconditional + Drop>(&mut self, f: F) -> Option<R>
+        ensures {
+            specs.iter.MapsIf I-Iterator.next_gives (λ x y. F-FnOnce.post f x (Ok y))
+                (λ x kept. F-FnOnce.post f x (Err kept)) self.old result self.new
+        }
+    {
+        let Some(item) = Self::next(self) else {
+            self.peeked = Some(None);
+            return None;
+        };
+        match f(item) {
+            Ok(mapped) => Some(mapped),
+            Err(item) => {
+                self.peeked = Some(Some(item));
+                None
+            }
+        }
+    }
+
+    /// Lends the next item to `f`, and puts it back if `f` gives `None`.
+    pub fn next_if_map_mut<R, F: FnOnce(&mut T) -> Option<R> + Unconditional + Drop>(&mut self, f: F) -> Option<R>
+        ensures {
+            specs.iter.MapsIf I-Iterator.next_gives
+                (λ x y. (left : T) × F-FnOnce.post f (record { old = x; new = left }) (Some y))
+                (λ x kept. F-FnOnce.post f (record { old = x; new = kept }) None) self.old result self.new
+        }
+    {
+        let Some(mut item) = Self::next(self) else {
+            self.peeked = Some(None);
+            return None;
+        };
+        let mapped = f(&mut item);
+        if mapped.is_none() {
+            self.peeked = Some(Some(item));
+        }
+        mapped
+    }
 }
 
 impl<T, I: Iterator<Item = T>> Iterator for Peeking<I, T> {

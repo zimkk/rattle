@@ -102,6 +102,34 @@ fn peeked(numbers: &[u8]) -> (Option<u8>, Option<u8>)
     (ahead, rest.next())
 }
 
+/// Takes the first number if it is a digit, and otherwise leaves it.
+fn digit_or_left(numbers: &[u8]) -> (Option<u8>, Option<u8>)
+    ensures takes { (digit : ℕ) → result.0 ≡ Some digit → specs.get_elem? numbers.now 0 ≡ Some (digit + 48) }
+    ensures leaves { result.0 ≡ None → result.1 ≡ specs.get_elem? numbers.now 0 }
+{
+    let mut rest = numbers.iter().copied().peekable();
+    let digit = rest.next_if_map(|n: u8| -> Result<u8, u8>
+        ensures ok { (digit : ℕ) → result ≡ Ok digit → n ≡ digit + 48 }
+        ensures err { (left : ℕ) → result ≡ Err left → left ≡ n }
+    {
+        if 48 <= n && n < 58 { Ok(n - 48) } else { Err(n) }
+    });
+    (digit, rest.next())
+}
+
+/// What the closure writes stays if it gives `None`.
+fn cleared(numbers: &[u8]) -> Option<u8>
+    ensures { result ≢ None → result ≡ Some 0 }
+{
+    let mut rest = numbers.iter().copied().peekable();
+    let clear = |n: &mut u8| -> Option<u8> ensures { (result ≡ None) × (n.new ≡ 0) } {
+        *n = 0;
+        None
+    };
+    rest.next_if_map_mut(clear);
+    rest.next()
+}
+
 fn first_or(numbers: &[u8], other: u8) -> Option<u8>
     ensures { Some result ≡ specs.get_elem? (specs.map Some (numbers.now ++ [ other ])) 0 }
 {
