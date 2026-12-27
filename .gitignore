@@ -1,0 +1,20 @@
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+.netrc
+.npmrc
+.pypirc
+.git-credentials
+credentials.json
+secrets.json
+service-account*.json
+id_rsa
+id_ecdsa
+id_ed25519
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
