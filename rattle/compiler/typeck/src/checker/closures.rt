@@ -25,7 +25,7 @@ use super::calls::{Arguments, is_unsafe};
 use super::steps::{Rest, Step};
 use crate::context::Frame;
 use crate::tree::{Filling, count};
-use crate::{Closure, Error, Expr, ExprKind, Pattern, Run};
+use crate::{Callee, Closure, Error, Expr, ExprKind, Pattern, Run};
 use base::{ItemId, SmallVec, Span, checked};
 use destructors::Lender;
 pub(super) use futures::OpenFuture;
@@ -241,6 +241,9 @@ impl<'src> Checker<'src> {
             _ => return self.flawed_body(source.span()),
         };
         let value_ty = self.own_type(source.span(), item, declared);
+        if let Some(content) = self.content_of_mutable(kind, value_ty) {
+            return self.mutable_initializer(source, value_ty, content);
+        }
         self.is_constant = item.constant().is_some();
 
         if matches!(kind, ItemKind::Static(_))
@@ -259,6 +262,39 @@ impl<'src> Checker<'src> {
             parameters,
             self.check_expr(source, value_ty),
         )
+    }
+
+    /// The type that a `static mut` was declared with.
+    pub(super) fn content_of_mutable(&self, kind: &ItemKind, ty: Ty) -> Option<Ty>
+        requires { HasTy self.now.cx ty }
+        ensures { HasAnyTy self.now.cx result }
+    {
+        if matches!(kind, ItemKind::Static(_)) && self.lang_of(ty) == Some(LangItem::UnsafeCell) {
+            return self.cx.children(ty).first().copied();
+        }
+        None
+    }
+
+    /// The written value goes into the static's cell.
+    fn mutable_initializer(&mut self, source: syntax::Expr<'src>, cell: Ty, content: Ty) -> Closure
+        requires { HasTy self.old.cx cell × HasTy self.old.cx content }
+        ensures { Grows self.old.cx self.new.cx × HasClosure self.new.cx result }
+    {
+        let Some(maker) = self.cx.cell_maker() else {
+            return self.flawed_body(source.span());
+        };
+        let ty = self.function_of(0, &[], cell);
+        let parameters = self.cx.add_subpatterns(&[]);
+        self.forbid_return();
+        let value = self.check_expr(source, content);
+        let callee = Callee::Item(maker, self.cx.add_types(&[content]));
+        let operands = self.cx.add_exprs(&[value]);
+        let whole = self.cx.add(
+            ExprKind::Call(callee, operands),
+            cell,
+            self.at(source.span()),
+        );
+        Closure::new(ty, false, None, parameters, whole)
     }
 
     pub(super) fn number(&mut self, offset: u32, block: Block<'src>, scalar: Scalar) -> Closure

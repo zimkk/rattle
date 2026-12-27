@@ -1,0 +1,55 @@
+error: expected `u8`, found `&str`
+  --> mutable_statics.rs:10:24
+   |
+10 | static mut WRONG: u8 = "text";
+   |                        ^^^^^^
+
+error: this needs an `unsafe` block
+  --> mutable_statics.rs:21:18
+   |
+21 |     let _count = COUNT;
+   |                  ^^^^^
+
+error: this needs an `unsafe` block
+  --> mutable_statics.rs:22:5
+   |
+22 |     COUNT = 2;
+   |     ^^^^^
+
+error: this needs an `unsafe` block
+  --> mutable_statics.rs:23:23
+   |
+23 |     let _reference = &COUNT;
+   |                       ^^^^^
+
+error: this needs an `unsafe` block
+  --> mutable_statics.rs:24:29
+   |
+24 |     let _field = &raw const ORIGIN.x;
+   |                             ^^^^^^
+
+error: this needs an `unsafe` block
+  --> mutable_statics.rs:25:23
+   |
+25 |     let _both = both!(COUNT);
+   |                       ^^^^^
+
+error: this needs an `unsafe` block
+  --> mutable_statics.rs:26:23
+   |
+26 |     let _closure = || COUNT;
+   |                       ^^^^^
+
+error: this needs an `unsafe` block
+  --> mutable_statics.rs:27:20
+   |
+27 |     println!("{}", COUNT);
+   |                    ^^^^^
+
+error: expected `u64`, found `u32`
+  --> mutable_statics.rs:32:31
+   |
+32 |     let _wide: u64 = unsafe { COUNT };
+   |                               ^^^^^
+
+found 9 errors

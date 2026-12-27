@@ -1,0 +1,25 @@
+error: a static has to be `Sync`, and an `UnsafeCell` isn't
+ --> unshared_statics.rs:8:14
+  |
+8 | static CELL: UnsafeCell<u8> = UnsafeCell::new(1);
+  |              ^^^^^^^^^^^^^^
+
+error: a static has to be `Sync`, and an `UnsafeCell` isn't
+ --> unshared_statics.rs:9:17
+  |
+9 | static ALIASED: Alias = UnsafeCell::new(1);
+  |                 ^^^^^
+
+error: not supported yet: a `static mut` for each thread
+  --> unshared_statics.rs:12:12
+   |
+12 | static mut LOCAL: u8 = 1;
+   |            ^^^^^
+
+error: this needs a body or a value
+  --> unshared_statics.rs:14:1
+   |
+14 | static mut EMPTY: u8;
+   | ^^^^^^^^^^^^^^^^^^^^^
+
+found 4 errors

@@ -1,0 +1,7 @@
+error: computing this constant reads a static that holds a cell
+ --> mutable_static_in_constant.rs:7:1
+  |
+7 | const VALUE: u32 = unsafe { COUNT };
+  | ^
+
+found 1 error

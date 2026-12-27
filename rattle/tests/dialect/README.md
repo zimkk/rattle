@@ -174,6 +174,7 @@ Besides [what both dialects lack](../../docs/REFERENCE.md#what-is-missing), it r
 - **A closure that borrows a whole struct or tuple, and writes through a `&mut` in it,** unless its variable is `mut`.
 - **Some closures that use only a reference in a field of a `&` value.** Under `&self`, `|n| &self.text[..n]` captures all of `*self`. So it can't outlive that borrow, and is `Send` only if `Self` is `Sync`. `let text = self.text;` before it avoids both.
 - **Some borrows across unsafe code.** A box or a reference may be taken to be replaced by a write or a `&mut` through a raw pointer, if that has its type or the type of something that holds it. So it may when such a pointer or `NonNull` is passed to any `unsafe fn`, even `read` or `as_ref`, and behind other pointers too, or when such a reference is passed to `transmute_copy`. That can't come between two borrows of the box's fields, or in the arguments of `reference.push(..)` if they also read the receiver or `await`. Borrow `*boxed` once, or compute the arguments first.
+- **A `static mut` whose value is a `&mut [..]` written in place,** as in `= &mut [1, 2]`, or one that is `#[thread_local]`. Declare the array itself, and borrow it where you use it.
 - **Dropping a linear value.** Rattle's linear types stay linear. So do the parameters of a Rattle trait's method, and an associated type of such a trait's associated type.
 - **A cast or a `%` that gives a NaN, in a constant or a static.** In a `const` block, or a constant that isn't a scalar, so is a `+`, `-`, `*` or `/` that gives one. One in a `const fn` is allowed, unless each use runs the constant's body again, as it does if that holds an empty `Vec`, or is a trait's or a `const` block and isn't `Copy`. In such a block, a call that always runs and gives a number is still computed once, unless it follows a statement. Even a scalar constant of a trait can't compute a NaN if its body has a closure, and a constructor or a function that it names without calling may count as one.
 - **`Peekable<Wrapper<I>>` in a method of a `trait A<I: Iterator>`.** The wrapper's impl has `I::Item: Drop`, and the trait doesn't.
@@ -327,6 +328,7 @@ These are a few of the folders here.
 | `generic_threads` | The same, with generic code on scoped threads |
 | `shared_statics` | The same, with atomics and locks in statics |
 | `locals` | The same, with thread locals |
+| `mutable_statics` | `static mut`, also from another crate |
 | `rs_files` | A proved program with both kinds of file |
 | `conditions` | `cfg` in each place, and the attributes of a typical library |
 | `polls` | A proved program that polls and awaits any future, and then polls one too often |
