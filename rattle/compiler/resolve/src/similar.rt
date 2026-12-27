@@ -1,0 +1,228 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Finds what a misspelled name was meant to be, for a message.
+
+mod distance;
+mod place;
+
+use crate::Definitions;
+use crate::definitions::index::inherent_members;
+use crate::names::{Namespace, Target};
+use base::{ItemId, Span};
+use distance::Closest;
+use place::Place;
+use syntax::File;
+use types::{Head, Item, ItemKind, LangItem, Sort};
+
+/// `Deref` leads through at most this many types.
+const DEREFS: usize = 4;
+
+/// A type that lacks a member.
+#[derive(Clone, Copy, Debug)]
+pub struct Owner {
+    pub head: Head,
+    /// The head of its first argument.
+    pub argument: Option<Head>,
+}
+
+/// Which of a type's members a name was to be.
+#[derive(Clone, Copy, Debug)]
+pub enum Lacking {
+    Field(Owner),
+    Method(Owner),
+}
+
+impl Definitions {
+    /// A visible name that is close to this one, which nothing has at that place in the file.
+    pub fn similar_name(
+        &self,
+        file: ItemId,
+        parsed: &File<'_>,
+        span: Span,
+        name: &str,
+        is_macro: bool,
+    ) -> Option<String> {
+        let (names, place) = (self.names(), Place::of(file, parsed, span));
+        let mut closest = Closest::new(name);
+        let Some((first, others)) = place.path.split_first() else {
+            for variable in &place.variables {
+                closest.consider(variable);
+            }
+            for binding in names.visible_from(place.module, is_macro) {
+                closest.consider(binding.name.as_str());
+            }
+            if !is_macro {
+                for krate in names.dependencies() {
+                    closest.consider(krate.as_str());
+                }
+            }
+            return closest.found();
+        };
+
+        let first = match (first.as_str(), &place.self_type) {
+            ("Self", Some(ty)) => ty.as_str(),
+            (other, _) => other,
+        };
+        let mut target = names.first(place.module, first, Namespace::Types).ok()?;
+        for next in others {
+            target = names
+                .next(place.module, target.id(), next, Namespace::Types)
+                .ok()?;
+        }
+        for binding in names.visible_in(place.module, target.id(), is_macro) {
+            closest.consider(binding.name.as_str());
+        }
+        if let Target::Item(id) = target {
+            self.consider_associated(place.module, Head::Named(id), false, &mut closest);
+            self.consider_trait(id, false, &mut closest);
+        }
+        closest.found()
+    }
+
+    /// The same for a field or a method of a type.
+    pub fn similar_member(
+        &self,
+        file: ItemId,
+        parsed: &File<'_>,
+        span: Span,
+        name: &str,
+        lacking: Lacking,
+    ) -> Option<String> {
+        let (module, mut closest) = (Place::of(file, parsed, span).module, Closest::new(name));
+        let (Lacking::Field(mut owner) | Lacking::Method(mut owner)) = lacking;
+        for _ in 0..DEREFS {
+            match lacking {
+                Lacking::Field(_) => self.consider_fields(module, owner.head, &mut closest),
+                Lacking::Method(_) => self.consider_associated(
+                    module,
+                    owner.head,
+                    true,
+                    &mut closest,
+                ),
+            }
+            let Some(target) = self.deref_of(owner) else {
+                break;
+            };
+            owner = target;
+        }
+        closest.found()
+    }
+
+    fn consider_fields(&self, module: ItemId, head: Head, closest: &mut Closest<'_>) {
+        let Head::Named(id) = head else {
+            return;
+        };
+        let Some(ItemKind::Type(definition)) = self.items().find(id).map(|it| it.kind()) else {
+            return;
+        };
+        for variant in definition.variants() {
+            for field in variant.fields() {
+                if self.names().can_see(module, field.visibility()) {
+                    closest.consider(field.name());
+                }
+            }
+        }
+    }
+
+    /// The members of the type's own impls, and then of the traits in scope that it implements.
+    fn consider_associated(
+        &self,
+        module: ItemId,
+        head: Head,
+        only_methods: bool,
+        closest: &mut Closest<'_>,
+    ) {
+        for &id in self.impls(None, head).as_slice() {
+            let Some((_, members)) = self.items().find(id).and_then(|it| inherent_members(it))
+            else {
+                continue;
+            };
+            for &member in members {
+                if let Some(item) = self.items().find(member)
+                    && self.names().can_see(module, item.visibility())
+                    && (!only_methods || is_method(item))
+                {
+                    closest.consider(item.name());
+                }
+            }
+        }
+        for binding in self.names().visible_from(module, false) {
+            let id = binding.target.id();
+            if self.items().has(id, Sort::Trait) && !self.impls(Some(id), head).is_empty() {
+                self.consider_trait(id, only_methods, closest);
+            }
+        }
+    }
+
+    fn consider_trait(&self, id: ItemId, only_methods: bool, closest: &mut Closest<'_>) {
+        let Some(ItemKind::Trait(it)) = self.items().find(id).map(|it| it.kind()) else {
+            return;
+        };
+        for members in [it.methods(), it.final_methods(), it.constants()] {
+            for &member in members {
+                if let Some(item) = self.items().find(member)
+                    && (!only_methods || is_method(item))
+                {
+                    closest.consider(item.name());
+                }
+            }
+        }
+    }
+
+    /// What the owner dereferences to.
+    fn deref_of(&self, owner: Owner) -> Option<Owner> {
+        let (items, head) = (self.items(), owner.head);
+        let is_unique_slice =
+            matches!(head, Head::Named(id) if items.lang(LangItem::MutSlice) == Some(id));
+        for (reference, trait_id) in [
+            (LangItem::RefStr, LangItem::DerefStr),
+            (LangItem::RefSlice, LangItem::DerefSlice),
+        ] {
+            let is_slice = reference == LangItem::RefSlice
+                && (is_unique_slice || head == Head::Array);
+            if is_slice || self.has_impl(trait_id, head) {
+                return Some(Owner {
+                    head: Head::Named(items.lang(reference)?),
+                    argument: None,
+                });
+            }
+        }
+
+        let trait_id = items.lang(LangItem::Deref)?;
+        let impls = self.impls(Some(trait_id), head);
+        let head = match target_of(items.find(*impls.as_slice().first()?)?)? {
+            // It is nearly always the first, as in `Box<T, A>`.
+            Head::Parameter(_) => owner.argument?,
+            other => other,
+        };
+        Some(Owner {
+            head,
+            argument: None,
+        })
+    }
+
+    fn has_impl(&self, lang: LangItem, head: Head) -> bool {
+        match self.items().lang(lang) {
+            Some(id) => !self.impls(Some(id), head).is_empty(),
+            None => false,
+        }
+    }
+}
+
+/// The head of the only associated type that an impl gives.
+fn target_of(item: &Item) -> Option<Head> {
+    let (ItemKind::Impl(it), table) = (item.kind(), item.own_table()) else {
+        return None;
+    };
+    // The bound's associated types come after its arguments.
+    let part = *table.children_at(it.implements()?).last()?;
+    match (table.head_at(part), table.children_at(part)) {
+        (Head::Binding(_), &[target, ..]) => Some(table.head_at(target)),
+        _ => None,
+    }
+}
+
+fn is_method(item: &Item) -> bool {
+    matches!(item.kind(), ItemKind::Function(it) if it.receiver().is_some())
+}

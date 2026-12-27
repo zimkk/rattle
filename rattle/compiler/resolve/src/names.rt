@@ -13,6 +13,7 @@ mod lookup;
 mod passage;
 mod paths;
 mod rules;
+mod visible;
 
 ghost { from RattleLemmas.Options use IfSome };
 ghost { from RattleLemmas.Quantifiers use All };

@@ -31,8 +31,8 @@ fn error(session: &Session, found: &Diagnostic) -> String {
 
     text.push_str(&note_at(session, found, found.error().borrow(), "the borrow is"));
     text.push_str(&note_at(session, found, found.error().earlier_move(), "the move is"));
-    if !found.imports().is_empty() {
-        text.push_str(&format!("note: you may mean `{}`\n", found.imports().join("` or `")));
+    if !found.suggestions().is_empty() {
+        text.push_str(&format!("note: you may mean `{}`\n", found.suggestions().join("` or `")));
     }
     if let Some(value) = found.error().lost()
         && value.start() != found.span().start()

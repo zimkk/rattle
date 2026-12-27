@@ -1,0 +1,28 @@
+error: nothing named `Cricle` is in scope
+  --> similar_import.rs:11:14
+   |
+11 | use shapes::{Cricle, Hiden};
+   |              ^^^^^^
+note: you may mean `Circle`
+
+error: nothing named `Hiden` is in scope
+  --> similar_import.rs:11:22
+   |
+11 | use shapes::{Cricle, Hiden};
+   |                      ^^^^^
+
+error: nothing named `HashMpa` is in scope
+  --> similar_import.rs:12:35
+   |
+12 | use std::{collections::{BTreeMap, HashMpa}, tread};
+   |                                   ^^^^^^^
+note: you may mean `HashMap`
+
+error: nothing named `tread` is in scope
+  --> similar_import.rs:12:45
+   |
+12 | use std::{collections::{BTreeMap, HashMpa}, tread};
+   |                                             ^^^^^
+note: you may mean `thread`
+
+found 4 errors

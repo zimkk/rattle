@@ -32,9 +32,9 @@ struct Hider {
 
 /// Where a variable is in scope.
 #[derive(Clone, Copy)]
-struct Reach {
-    start: u32,
-    end: u32,
+pub(crate) struct Reach {
+    pub(crate) start: u32,
+    pub(crate) end: u32,
 }
 
 impl Definitions {
@@ -208,7 +208,7 @@ impl Text<'_, '_> {
 }
 
 /// Each name in a pattern that may be a new variable.
-fn bindings(root: AnyNode<'_>) -> Vec<(Span, Reach)> {
+pub(crate) fn bindings(root: AnyNode<'_>) -> Vec<(Span, Reach)> {
     let everywhere = Reach {
         start: 0,
         end: u32::MAX,
