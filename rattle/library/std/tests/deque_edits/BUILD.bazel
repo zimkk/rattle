@@ -5,6 +5,6 @@ load("//tests:defs.bzl", "program_test")
 
 program_test(
     name = "deque_edits",
-    status = 42,
+    status = 64,
     deps = ["//library/std"],
 )

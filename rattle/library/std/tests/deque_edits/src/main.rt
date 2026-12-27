@@ -66,8 +66,30 @@ fn linked() -> u8
     *last
 }
 
-fn main() -> u8
-    ensures { result ≡ 42 }
+fn added() -> VecDeque<u8>
+    ensures { result ≡ [ 4, 1, 5, 2, 3, 6 ] }
 {
-    turned() + written() + removed() + linked()
+    let mut queue = three();
+    *queue.push_front_mut(0) = 4;
+    *queue.push_back_mut(0) = 6;
+    *queue.insert_mut(2, 0) = 5;
+    queue
+}
+
+fn linked_and_added() -> LinkedList<u8>
+    ensures { result ≡ [ 5, 2, 7 ] }
+{
+    let mut list = LinkedList::new();
+    list.push_back(2u8);
+    *list.push_front_mut(4) += 1;
+    *list.push_back_mut(6) += 1;
+    list
+}
+
+fn main() -> u8
+    ensures { result ≡ 64 }
+{
+    let last = added().pop_back().unwrap_or(0) + linked_and_added().pop_back().unwrap_or(0);
+    let first = added().pop_front().unwrap_or(0) + linked_and_added().pop_front().unwrap_or(0);
+    turned() + written() + removed() + linked() + last + first
 }
