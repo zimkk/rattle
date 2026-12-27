@@ -3,7 +3,7 @@
 
 #![dialect(Rust)]
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Ref, RefCell, RefMut};
 
 struct Parcel {
     sender: String,
@@ -12,6 +12,22 @@ struct Parcel {
 
 fn courier_of(shelf: &RefCell<Parcel>) -> Result<Ref<'_, String>, Ref<'_, Parcel>> {
     Ref::filter_map(shelf.borrow(), |parcel| parcel.courier.as_ref())
+}
+
+fn courier_mut(shelf: &RefCell<Parcel>) -> Result<RefMut<'_, String>, RefMut<'_, Parcel>> {
+    RefMut::filter_map(shelf.borrow_mut(), |parcel| parcel.courier.as_mut())
+}
+
+/// It writes through either borrow, and each keeps the cell held.
+fn relabel(shelf: &RefCell<Parcel>) {
+    let mut found = courier_mut(shelf);
+    match &mut found {
+        Ok(courier) => courier.push_str(" at noon"),
+        Err(parcel) => parcel.sender.push_str(" on the hill"),
+    }
+    println!("held: {}", shelf.try_borrow().is_err());
+    drop(found);
+    println!("held: {}", shelf.try_borrow_mut().is_err());
 }
 
 fn report(shelf: &RefCell<Parcel>) {
@@ -31,6 +47,10 @@ fn main() {
         courier: None,
     });
     report(&shelf);
+    relabel(&shelf);
+    report(&shelf);
     shelf.borrow_mut().courier = Some(String::from("the ferry"));
+    report(&shelf);
+    relabel(&shelf);
     report(&shelf);
 }

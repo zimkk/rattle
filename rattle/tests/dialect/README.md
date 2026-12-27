@@ -210,7 +210,6 @@ Besides [what both dialects lack](../../docs/REFERENCE.md#what-is-missing), it r
 - **A look-up in a set of `Rc<str>` by `&Rc::from("a")`.** Write `Rc::<str>::from`, or look up the `&str`.
 - **Naming some of a set's iterators,** such as `btree_set::Union` or `hash_set::ExtractIf`. Write `impl Iterator`. A `BTreeSet`'s `union` isn't a `FusedIterator` either.
 - **A struct whose bound names that struct,** as in `struct Node<P: Kind<Node<P>>>`, if the trait has an associated type. The struct holds the impl, which would hold the struct.
-- **`RefMut::filter_map`.**
 - **A `const` block that names one of its function's lifetimes,** or `Self` with one, as `const { Vec::<&'a u8>::new() }` does. Leave the type to be inferred.
 - **An associated type of one that another's bound fixes.** Under `type V: D<Un = char>`, a method's `<Self::Un as Unit>::Wide` stays unknown. Under `trait S: Base<I = char>` it is known, but the crate gets no proof if `I`'s bound has an associated type.
 - **A function pointer or a `dyn Fn` at fewer lifetimes than it binds,** as an `fn(&u8)` taken for an `fn(&'static u8)`. A function's name or a closure coerces to either.

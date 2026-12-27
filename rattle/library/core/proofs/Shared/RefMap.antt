@@ -423,6 +423,130 @@ mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
                 ⨾ writer_in defines To g.U.name κ (mut_now x) (guard_value To moved)
                 ⨾ with_plain λ _. tt))
 
+  pub cell-ref_cell-impl-RefMut-b-T-filter_map-by_hand :
+      goals.cell-ref_cell-impl-RefMut-b-T-filter_map
+  cell-ref_cell-impl-RefMut-b-T-filter_map-by_hand G B g uses met _ =
+      let f = contracts.cell-ref_cell-impl-RefMut-b-T-filter_map-contract in
+      let all = goals.cell-ref_cell-impl-RefMut-b-T-filter_map-uses in
+      let has = use_among G B.callees all uses in
+      let K = known_by G B.callees all uses in
+      let defines = has contracts.cell-ref_cell-RefMut-ownership refl in
+      implementing_listed src.cell-ref_cell-impl-RefMut-b-T-filter_map
+        (f.at_generics S.declarations g).generic_args f none B g K refl refl
+        λ _ (a, _) τ t during suits. do
+          let instance calm = entered B t suits
+          let instance builtins = G.runtime.builtins
+          let h : ℕ = 0
+          let κ = g.lifetime-b
+          let m = left_of a.models
+          let ϝ = B.witnesses.during
+          let From = concrete_of (types.cell-ref_cell-RefMut-name κ g.T.name)
+          let To = concrete_of (types.cell-ref_cell-RefMut-name κ g.U.name)
+          have [ "pre" ] [ "guard", "f", "clauses" ] (assoc _ _ _)
+          typed ← typing 0 refl
+          (s, ν, δ, k, is) ←
+              obtain "guard" (writer_out defines From g.T.name κ m (first_value a.values))
+          have [ "guard" ] [ "included", "flag", "writer", "atom", "value" ] itself
+          let (fields, is_made, each) = struct_fields (known_struct K From refl) typed
+          let is_reference : HasType non_null_type (ptr s.value) =
+              subst (λ v. HasType non_null_type (first_value (other_values (values_in v))))
+                (is_made ∙ sym is) each.1.0
+          have [ "included" ] [ "included", "longer" ] (included_twice _ _)
+          update [ "longer", "alive" ] [ "alive" ]
+              (on_borrows emp (extend s.lifetime τ (⊑_trans during (fact_of met.0.satisfied))))
+          (σ, in_cell, in_call) ← obtain "alive" itself
+          have [ "alive" ] [ "alive", "back" ] itself
+          have [ "atom", "alive" ] [ "alive" ] (joined ν (share_of k) σ)
+          rewriting 0 refl (sym is)
+          assigning refl
+          assigning refl
+          past_copies refl
+          addressing_part refl refl is_reference
+          past_copies refl
+          addressing_part refl refl is_reference
+          let α = meet (ν ∷ s.lifetime) κ
+          let in_guard = ⊑_trans (⊑_trans in_call during) (fact_of met.0.satisfied)
+          let project = private_contracts.cell-ref_cell-part_or_whole_mut-contract
+          let (_, bounds) =
+              all_met_above G B.wanted.is_total (f.at_generics S.declarations g).constraints
+                (to_height B ϝ 0 ⊑_refl) met
+          part ←
+              invoking (with_share ν (share_of k) σ) t
+                (declared_at B.wanted (
+                  called G project
+                    (record {
+                      T = g.T;
+                      T-lives = g.T-lives;
+                      U = g.U;
+                      U-lives = g.U-lives;
+                      F = g.F;
+                      F-FnOnce-witness = g.F-FnOnce-witness;
+                      F-FnOnce = g.F-FnOnce;
+                      F-FnOnce-unconditional = g.F-FnOnce-unconditional;
+                    })
+                    (at_height B ϝ B.witnesses.level 0) (has (calls_function project) refl) tt
+                    bounds))
+                (passing_in α [ mut δ m, left_of (right_of a.models) ]
+                  [ ptr s.value, first_value (other_values a.values) ])
+                [ "value", "f", "clauses" ] "part" refl
+                (⊑_meet (⊑_meet (⊑_child in_cell) (⊑_trans ⊑_parent in_guard))
+                  (⊑_trans ⊑_parent (⊑_trans in_call during)))
+                (passed_on B t _ suits) (may_call_at B ϝ B.witnesses.level 1)
+                (assoc' _ _ _
+                  ⨾ mono (mono (mut_in α g.T.name (mut δ m) (ptr s.value)) itself) (
+                      observed_mono λ _ it.
+                        (tt, it.1, it.2, (⊑_trans (meet_right (ν ∷ s.lifetime) κ) it.3.0,
+                          (⊑_trans (meet_right (ν ∷ s.lifetime) κ) it.3.1.0, tt)))))
+          x ← obtain "part" itself
+          have [ "alive" ] [ "atom", "alive" ] (parted ν (share_of k) σ)
+          update [ "back", "alive" ] [ "alive" ] (on_borrows emp (resuming _))
+          let results = has contracts.result-Result-ownership refl
+          let guard = types.cell-ref_cell-RefMut-name κ
+          let y = left_of (right_of x)
+          let reference = first_value (values_in part)
+          let moved : Sharing = record s { value = pointer_of reference }
+          cases "part" (first _ ⨾ by_cases results (Mut α g.U.name) (Mut α g.T.name) x part) do
+            is ← obtain "part" itself
+            rewriting_latest refl is
+            assigning refl
+            switching refl
+            assigning refl
+            naming_latest_pointer refl as_raw
+            is_reference ← typing_latest refl
+            is_mut ← learn [ "part" ] (mut_shape α g.U.name y reference)
+            have [ "part" ] [ "part" ] (
+                along (λ z. own (Mut α g.U.name) z reference) is_mut
+                ⨾ mut_out α g.U.name (mut (mut_name y) (mut_now y)) reference)
+            past_copies refl
+            addressing_part refl refl is_reference
+            assigning refl
+            assigning refl
+            returning refl
+            leaving [ "included", "flag", "writer", "atom", "part" ] refl (
+                choosing _ (moved, ν, mut_name y, k, refl) itself
+                ⨾ writer_in defines To g.U.name κ (mut_now y) (guard_value To moved)
+                ⨾ ok_in G results (guard g.U.name) (guard g.T.name) _ _)
+          is ← obtain "part" itself
+          rewriting_latest refl is
+          assigning refl
+          switching refl
+          assigning refl
+          naming_latest_pointer refl as_raw
+          is_reference ← typing_latest refl
+          is_mut ← learn [ "part" ] (mut_shape α g.T.name y reference)
+          have [ "part" ] [ "part" ] (
+              along (λ z. own (Mut α g.T.name) z reference) is_mut
+              ⨾ mut_out α g.T.name (mut (mut_name y) (mut_now y)) reference)
+          past_copies refl
+          addressing_part refl refl is_reference
+          assigning refl
+          assigning refl
+          returning refl
+          leaving [ "included", "flag", "writer", "atom", "part" ] refl (
+              choosing _ (moved, ν, mut_name y, k, refl) itself
+              ⨾ writer_in defines From g.T.name κ (mut_now y) (guard_value From moved)
+              ⨾ err_in G results (guard g.U.name) (guard g.T.name) _ _)
+
   flag_twice : (T : Name) (s : Sharing) → mean (fflag T s) ⊢ mean (fflag T s) ∗ mean (fflag T s)
   flag_twice T s = thread_cell_twice S.home 0 (fborrow s.lifetime (fstate T s))
 
